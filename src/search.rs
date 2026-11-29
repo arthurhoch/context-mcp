@@ -1,0 +1,331 @@
+use std::collections::HashSet;
+
+use rusqlite::{Connection, params};
+use serde::Serialize;
+
+use crate::{
+    config::{Catalog, Project},
+    error::{Error, Result},
+    index::manifest,
+    memory::{ENTRY_FIELDS, Entry, evidence_links},
+    model::{IndexState, ProjectIndex, SearchHit, SearchMeta, SearchRequest, SearchScope},
+    page::{Page, Window, serialization_error},
+    policy::{check_text, prefix},
+};
+
+const MATCHES: &str = "
+    WITH
+    search_projects AS MATERIALIZED (
+        SELECT json_extract(value, '$.project_id') AS project_id,
+               json_extract(value, '$.include_files') AS include_files,
+               key AS scope_order
+        FROM json_each(?3)
+    ),
+    matching_entries AS MATERIALIZED (
+        SELECT e.seq AS id, e.kind, e.project_id, p.scope_order,
+               bm25(entry_fts, 2.0, 3.0, 5.0, 2.0, 1.0) AS score
+        FROM entry_fts JOIN entries e ON e.seq=entry_fts.rowid
+        JOIN search_projects p ON p.project_id=e.project_id
+        WHERE entry_fts MATCH ?1 AND (?4 IS NULL OR e.version=?4)
+    ),
+    matching_chunks AS MATERIALIZED (
+        SELECT c.id, c.file_id, f.path, c.start_line, f.project_id, p.scope_order,
+               bm25(file_fts, 4.0, 1.0) AS score
+        FROM file_fts JOIN indexed_chunks c ON c.id=file_fts.rowid JOIN indexed_files f ON f.id=c.file_id
+        JOIN search_projects p ON p.project_id=f.project_id
+        WHERE p.include_files AND file_fts MATCH ?1 AND (?4 IS NULL OR f.version=?4)
+    ),
+    ranked_chunks AS (
+        SELECT *,
+            CASE
+                WHEN lower(path)=?5 OR substr(lower(path), -length(?5)-1)='/' || ?5 THEN 46
+                WHEN id IN (SELECT rowid FROM file_fts WHERE file_fts MATCH ?2) THEN 32
+                ELSE 0
+            END
+            + CASE WHEN id IN (SELECT rowid FROM file_fts WHERE file_fts MATCH ?8) THEN 4 ELSE 0 END AS relevance
+        FROM matching_chunks
+    ),
+    one_chunk_per_file AS (
+        SELECT *, row_number() OVER (PARTITION BY file_id ORDER BY relevance DESC, score, start_line, id) AS choice
+        FROM ranked_chunks
+    ),
+    matches AS (
+        SELECT 1 AS entry, id, project_id, scope_order, score,
+            CASE WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?2) THEN 32 ELSE 0 END
+            + CASE WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?8) THEN 4 ELSE 0 END
+            + CASE kind
+                WHEN 'verified_fix' THEN 26
+                WHEN 'diagnosis' THEN 24
+                WHEN 'correction' THEN 20
+                WHEN 'contradiction' THEN 20
+                WHEN 'decision' THEN 16
+                ELSE 8
+            END AS relevance
+        FROM matching_entries
+        UNION ALL
+        SELECT 0, id, project_id, scope_order, score, relevance FROM one_chunk_per_file WHERE choice=1
+    )
+    SELECT entry, id, project_id FROM matches
+    ORDER BY relevance DESC, score, scope_order, entry DESC, id DESC LIMIT ?6 OFFSET ?7";
+
+#[derive(Serialize)]
+struct SearchTarget<'a> {
+    project_id: &'a str,
+    include_files: bool,
+}
+
+pub fn search(
+    conn: &Connection,
+    catalog: &Catalog,
+    project: &Project,
+    request: SearchRequest,
+) -> Result<Page<SearchHit, SearchMeta>> {
+    check_text(&request.query, 1_024, "query")?;
+    if let Some(version) = &request.version {
+        check_text(version, 100, "version")?;
+    }
+    let (any, all, phrase) = query_terms(&request.query)?;
+    let name = request.query.trim().replace('\\', "/").to_ascii_lowercase();
+    let projects = search_projects(catalog, project, request.scope)?;
+
+    // FTS5's BM25 statistics cover the full corpus. Invalidate cursors when
+    // its ranking can change, including after writes to other projects.
+    let corpus: (i64, i64) = conn.query_row(
+        "SELECT (SELECT coalesce(max(seq), 0) FROM entries),
+                (SELECT coalesce(sum(generation), 0) FROM index_state)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let origin = index_status(conn, project)?;
+    let searched_projects = projects
+        .into_iter()
+        .map(|target| {
+            if target.id == project.id {
+                Ok(origin.clone())
+            } else {
+                index_status(conn, target)
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let meta = SearchMeta {
+        origin,
+        scope: request.scope,
+        searched_projects,
+    };
+    let targets: Vec<_> = meta
+        .searched_projects
+        .iter()
+        .map(|target| SearchTarget {
+            project_id: &target.project_id,
+            include_files: matches!(target.index_state, IndexState::Ready),
+        })
+        .collect();
+    let targets = serde_json::to_string(&targets).map_err(|_| serialization_error())?;
+    let window = Window::new(
+        request.page,
+        &(
+            &project.id,
+            &request.query,
+            &request.version,
+            request.scope,
+            &targets,
+            corpus,
+        ),
+    )?;
+    let mut statement = conn.prepare(MATCHES)?;
+    let matches = statement.query_map(
+        params![
+            any,
+            all,
+            targets,
+            request.version,
+            name,
+            window.fetch(),
+            window.offset,
+            phrase,
+        ],
+        |row| {
+            Ok((
+                row.get::<_, bool>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+
+    let mut result = Vec::new();
+    let mut entries = conn.prepare(&format!(
+        "SELECT {ENTRY_FIELDS} FROM entries e WHERE seq=?1"
+    ))?;
+    let mut files = conn.prepare(
+        "SELECT f.source_id, f.path, f.version, c.start_line, c.end_line,
+                snippet(file_fts, 1, '', '', ' … ', 35)
+         FROM indexed_chunks c JOIN indexed_files f ON f.id=c.file_id JOIN file_fts ON file_fts.rowid=c.id
+         WHERE c.id=?1 AND file_fts MATCH ?2",
+    )?;
+    for hit in matches {
+        let (entry, id, project_id) = hit?;
+        let hit = if entry {
+            let entry = entries.query_row([id], Entry::map)?;
+            SearchHit::Entry {
+                project_id,
+                reference_id: format!("entry:{}", entry.id),
+                investigation_id: entry.investigation,
+                kind: entry.detail.kind,
+                summary: entry.detail.summary,
+                version: entry.detail.version,
+                verification: entry.detail.verification,
+                recorded_at: entry.timestamp,
+                evidence: evidence_links(conn, &entry.id)?,
+            }
+        } else {
+            files.query_row(params![id, any], |row| {
+                let body = row.get_ref(5)?.as_str()?;
+                Ok(SearchHit::IndexedFile {
+                    project_id,
+                    reference_id: format!("file:{id}"),
+                    source_id: row.get(0)?,
+                    path: row.get(1)?,
+                    version: row.get(2)?,
+                    start_line: row.get(3)?,
+                    end_line: row.get(4)?,
+                    preview: prefix(body, 440).to_owned(),
+                })
+            })?
+        };
+        result.push(hit);
+    }
+    window.page(meta, result)
+}
+
+fn search_projects<'a>(
+    catalog: &'a Catalog,
+    origin: &'a Project,
+    scope: SearchScope,
+) -> Result<Vec<&'a Project>> {
+    let mut targets = Vec::new();
+    if matches!(scope, SearchScope::All | SearchScope::Project) {
+        targets.push(origin);
+    }
+    if matches!(scope, SearchScope::All | SearchScope::Shared) {
+        match &catalog.shared_context {
+            Some(id) if !targets.iter().any(|project| project.id == *id) => {
+                targets.push(catalog.project(id)?);
+            }
+            None if matches!(scope, SearchScope::Shared) => {
+                return Err(Error::new(
+                    "SHARED_CONTEXT_NOT_CONFIGURED",
+                    "The catalog has no shared_context project.",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if matches!(scope, SearchScope::All | SearchScope::Related) {
+        for id in &origin.related_projects {
+            if !targets.iter().any(|project| project.id == *id) {
+                targets.push(catalog.project(id)?);
+            }
+        }
+    }
+    Ok(targets)
+}
+
+fn index_status(conn: &Connection, project: &Project) -> Result<ProjectIndex> {
+    Ok(manifest(conn, project)?.map_or_else(
+        || ProjectIndex {
+            project_id: project.id.clone(),
+            index_state: IndexState::NotIndexed,
+            index_reason: None,
+            indexed_at: None,
+            indexed_files: 0,
+            indexed_chunks: 0,
+            skipped_files: 0,
+        },
+        |manifest| manifest.status(project),
+    ))
+}
+
+fn query_terms(text: &str) -> Result<(String, String, String)> {
+    let mut seen = HashSet::new();
+    let terms: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    const STOP: &[&str] = &[
+        "a",
+        "an",
+        "and",
+        "as",
+        "com",
+        "como",
+        "da",
+        "de",
+        "do",
+        "dos",
+        "e",
+        "em",
+        "esse",
+        "este",
+        "for",
+        "from",
+        "i",
+        "in",
+        "is",
+        "ja",
+        "já",
+        "my",
+        "no",
+        "na",
+        "o",
+        "of",
+        "os",
+        "para",
+        "por",
+        "que",
+        "the",
+        "this",
+        "to",
+        "um",
+        "uma",
+        "was",
+        "why",
+        "with",
+        "aconteceu",
+        "already",
+        "did",
+        "erro",
+        "error",
+        "ever",
+        "had",
+        "have",
+        "houve",
+        "issue",
+        "ocorreu",
+        "problema",
+        "teve",
+        "tivemos",
+    ];
+    let mut useful: Vec<_> = terms
+        .iter()
+        .filter(|term| !STOP.contains(&term.as_str()))
+        .filter(|term| seen.insert(term.as_str()))
+        .collect();
+    if useful.is_empty() {
+        useful.extend(terms.iter());
+    }
+    if useful.is_empty() {
+        return Err(Error::invalid(
+            "query must contain at least one word or identifier.",
+        ));
+    }
+    let quoted: Vec<_> = useful
+        .into_iter()
+        .take(32)
+        .map(|term| format!("\"{term}\""))
+        .collect();
+    let literal: Vec<_> = terms.iter().take(32).map(String::as_str).collect();
+    let phrase = format!("\"{}\"", literal.join(" "));
+    Ok((quoted.join(" OR "), quoted.join(" AND "), phrase))
+}

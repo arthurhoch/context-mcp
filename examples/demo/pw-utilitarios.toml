@@ -1,0 +1,15 @@
+id = "pw-utilitarios"
+description = "Projeto fictício de utilitários de Perfect World."
+
+[[business_rules]]
+id = "correlacao-de-execucoes"
+version = "2"
+public = true
+text = "Nos logs da demo, use o identificador de correlação para separar execuções concorrentes."
+
+[[sources]]
+id = "guias"
+root = "../utility-guides"
+kind = "docs"
+version = "utilitarios-v1"
+include = ["**/*.md"]

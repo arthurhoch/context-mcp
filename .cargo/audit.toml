@@ -1,0 +1,4 @@
+[advisories]
+# rmcp still requires chrono. This maintenance notice has no patched version.
+# https://rustsec.org/advisories/RUSTSEC-2026-0543.html
+ignore = ["RUSTSEC-2026-0543"]

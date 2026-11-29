@@ -1,0 +1,3 @@
+/target/
+.DS_Store
+!/examples/demo/chosen-runs/simulacao-002.log

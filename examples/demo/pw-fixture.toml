@@ -1,0 +1,29 @@
+id = "pw-fixture"
+description = "Projeto fictício de Perfect World para demonstrar o fluxo de investigação."
+related_projects = ["pw-utilitarios"]
+
+[[business_rules]]
+id = "destinatario-obrigatorio"
+version = "1"
+text = "No envio fictício de moedas, RecipientId é obrigatório e não pode estar em branco."
+
+[[sources]]
+id = "scripts"
+root = "../pw-src"
+kind = "code"
+version = "fixture-v1"
+include = ["**/*.ps1"]
+
+[[sources]]
+id = "procedimentos"
+root = "../guides"
+kind = "docs"
+version = "fixture-v1"
+include = ["**/*.md"]
+
+[[sources]]
+id = "execucoes"
+root = "../chosen-runs"
+kind = "logs"
+version = "fixture-v1"
+include = ["simulacao-002.log"]

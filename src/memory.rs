@@ -1,0 +1,549 @@
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    config::Project,
+    error::{Error, Result},
+    model::{
+        CurrentStatus, EventDetail, EventKind, EvidenceInput, EvidenceLink, OpenItem, OpenMeta,
+        Origin, Purpose, RecordOutput, RecordRequest,
+    },
+    page::{Page, Window, serialization_error},
+    policy::{check_text, digest, prefix},
+    source::read_evidence,
+};
+
+#[derive(Deserialize, Serialize)]
+pub struct Snapshot {
+    pub purpose: Purpose,
+    pub origin: Origin,
+    pub excerpt: String,
+    pub sha256: String,
+    root_hash: Option<String>,
+}
+
+pub struct Entry {
+    pub sequence: i64,
+    pub id: String,
+    pub investigation: String,
+    pub timestamp: String,
+    pub detail: EventDetail,
+}
+
+impl Entry {
+    // Queries selecting this type use the same order as ENTRY_FIELDS.
+    pub fn map(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let detail: String = row.get(4)?;
+        Ok(Self {
+            sequence: row.get(0)?,
+            id: row.get(1)?,
+            investigation: row.get(2)?,
+            timestamp: row.get(3)?,
+            detail: serde_json::from_str(&detail).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    4,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+        })
+    }
+}
+
+pub const ENTRY_FIELDS: &str = "e.seq, e.id, e.investigation_id, e.recorded_at, e.detail";
+
+pub fn record(
+    conn: &mut Connection,
+    project: &Project,
+    request: RecordRequest,
+) -> Result<RecordOutput> {
+    validate(&request)?;
+    let request_hash = digest(&serde_json::to_vec(&request).map_err(|_| serialization_error())?);
+    if let Some(output) = replay(conn, &request, &request_hash)? {
+        return Ok(output);
+    }
+
+    let snapshots = request
+        .evidence
+        .iter()
+        .map(|input| capture(project, input))
+        .collect::<Result<Vec<_>>>()?;
+    let detail = EventDetail {
+        kind: request.kind,
+        supersedes: request.supersedes.clone(),
+        summary: request.summary.clone(),
+        question: request.question.clone(),
+        answer: request.answer.clone(),
+        keywords: request.keywords.clone(),
+        version: request.version.clone(),
+        verification: request.verification.clone(),
+    };
+    let serialized = serde_json::to_string(&detail).map_err(|_| serialization_error())?;
+    if serialized.len() > 5_000 {
+        return Err(Error::invalid(
+            "Combined entry fields exceed 5000 encoded bytes.",
+        ));
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(output) = replay(&tx, &request, &request_hash)? {
+        return Ok(output);
+    }
+    let investigation = match &request.investigation_id {
+        Some(id) => {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM investigations WHERE id=?1 AND project_id=?2)",
+                params![id, project.id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(Error::new(
+                    "INVESTIGATION_NOT_FOUND",
+                    "Investigation does not exist in this project.",
+                ));
+            }
+            id.clone()
+        }
+        None => {
+            let id = fresh_id();
+            tx.execute(
+                "INSERT INTO investigations (id, project_id) VALUES (?1, ?2)",
+                params![id, project.id],
+            )?;
+            id
+        }
+    };
+    if let Some(id) = &request.supersedes {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND investigation_id=?2)",
+            params![id, investigation],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(Error::invalid(
+                "supersedes must identify an earlier entry in this investigation.",
+            ));
+        }
+    }
+
+    let id = fresh_id();
+    let (sequence, recorded_at) = tx.query_row(
+        "INSERT INTO entries (id, project_id, investigation_id, idem_key, request_hash, kind, version, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING seq, recorded_at",
+        params![id, project.id, investigation, request.idempotency_key, request_hash, detail.kind.as_str(), detail.version, serialized],
+        |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
+    )?;
+    tx.execute(
+        "INSERT INTO entry_fts(rowid, question, answer, keywords, summary, verification) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![sequence, detail.question, detail.answer, detail.keywords.join("\n"), detail.summary, detail.verification],
+    )?;
+
+    let mut evidence = Vec::new();
+    for (index, snapshot) in snapshots.into_iter().enumerate() {
+        let evidence_id = fresh_id();
+        let payload = serde_json::to_string(&snapshot).map_err(|_| serialization_error())?;
+        tx.execute(
+            "INSERT INTO evidence (id, entry_id, ordinal, snapshot) VALUES (?1, ?2, ?3, ?4)",
+            params![evidence_id, id, index as u32, payload],
+        )?;
+        evidence.push(EvidenceLink {
+            reference_id: format!("evidence:{evidence_id}"),
+            purpose: snapshot.purpose,
+        });
+    }
+    tx.commit()?;
+    Ok(RecordOutput {
+        project_id: project.id.clone(),
+        investigation_id: investigation,
+        reference_id: format!("entry:{id}"),
+        entry_id: id,
+        sequence,
+        recorded_at,
+        replayed: false,
+        evidence,
+    })
+}
+
+fn replay(
+    conn: &Connection,
+    request: &RecordRequest,
+    request_hash: &str,
+) -> Result<Option<RecordOutput>> {
+    let entry = conn.query_row(
+        "SELECT seq, id, investigation_id, recorded_at, request_hash FROM entries WHERE project_id=?1 AND idem_key=?2",
+        params![request.project_id, request.idempotency_key],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get(2)?, row.get(3)?, row.get::<_, String>(4)?)),
+    ).optional()?;
+    let Some((sequence, id, investigation_id, recorded_at, original_hash)) = entry else {
+        return Ok(None);
+    };
+    if original_hash != request_hash {
+        return Err(Error::new(
+            "IDEMPOTENCY_CONFLICT",
+            "This project already used the key with different content.",
+        ));
+    }
+    let evidence = evidence_links(conn, &id)?;
+    Ok(Some(RecordOutput {
+        project_id: request.project_id.clone(),
+        investigation_id,
+        reference_id: format!("entry:{id}"),
+        entry_id: id,
+        sequence,
+        recorded_at,
+        replayed: true,
+        evidence,
+    }))
+}
+
+fn validate(request: &RecordRequest) -> Result<()> {
+    check_text(&request.idempotency_key, 120, "idempotency_key")?;
+    check_text(&request.summary, 1_400, "summary")?;
+    optional_text(&request.question, 800, "question")?;
+    optional_text(&request.answer, 1_000, "answer")?;
+    optional_text(&request.verification, 800, "verification")?;
+    optional_text(&request.version, 100, "version")?;
+    if request.keywords.len() > 8 || request.evidence.len() > 4 {
+        return Err(Error::invalid(
+            "Use at most eight keywords and four evidence excerpts.",
+        ));
+    }
+    for keyword in &request.keywords {
+        check_text(keyword, 96, "keyword")?;
+    }
+    if let Some(id) = &request.investigation_id {
+        validate_uuid(id)?;
+    }
+    if let Some(id) = &request.supersedes {
+        validate_uuid(id)?;
+        if request.investigation_id.is_none() {
+            return Err(Error::invalid(
+                "supersedes requires an existing investigation_id.",
+            ));
+        }
+    }
+
+    let mut has_verification = false;
+    for input in &request.evidence {
+        match input {
+            EvidenceInput::File {
+                purpose,
+                source_id,
+                path,
+                start_line,
+                end_line,
+                run_id,
+            } => {
+                has_verification |= *purpose == Purpose::Verification;
+                check_text(source_id, 48, "source_id")?;
+                crate::source::relative_path(path)?;
+                end_of_range(*start_line, *end_line)?;
+                optional_text(run_id, 100, "run_id")?;
+            }
+            EvidenceInput::Pasted {
+                purpose,
+                origin,
+                text,
+                version,
+                run_id,
+            } => {
+                has_verification |= *purpose == Purpose::Verification;
+                check_text(origin, 160, "origin")?;
+                check_excerpt(text)?;
+                optional_text(version, 100, "evidence version")?;
+                optional_text(run_id, 100, "run_id")?;
+            }
+        }
+    }
+    if has_verification != request.verification.is_some()
+        || (request.kind == EventKind::VerifiedFix && !has_verification)
+    {
+        return Err(Error::invalid(
+            "Verification requires both an evidence item with purpose=verification and a description of what it demonstrated. Both are required for verified_fix.",
+        ));
+    }
+    Ok(())
+}
+
+fn capture(project: &Project, input: &EvidenceInput) -> Result<Snapshot> {
+    match input {
+        EvidenceInput::File {
+            purpose,
+            source_id,
+            path,
+            start_line,
+            end_line,
+            run_id,
+        } => {
+            let source = project.sources.get(source_id).ok_or_else(|| {
+                Error::new("SOURCE_NOT_FOUND", "Use a named source in this project.")
+            })?;
+            let path = crate::source::relative_path(path)?;
+            let file = read_evidence(source, &path)?;
+            let end_line = end_of_range(*start_line, *end_line)?;
+            let lines: Vec<_> = file
+                .text
+                .lines()
+                .skip(*start_line as usize - 1)
+                .take((end_line - start_line + 1) as usize)
+                .collect();
+            if lines.len() != (end_line - start_line + 1) as usize {
+                return Err(Error::invalid(
+                    "The requested range is outside the source file.",
+                ));
+            }
+            let excerpt = lines.join("\n");
+            check_excerpt(&excerpt)?;
+            Ok(Snapshot {
+                purpose: *purpose,
+                origin: Origin::File {
+                    source_id: source_id.clone(),
+                    path,
+                    start_line: *start_line,
+                    end_line,
+                    version: source.version.clone(),
+                    run_id: run_id.clone(),
+                },
+                excerpt,
+                sha256: file.hash,
+                root_hash: Some(digest(source.root.as_os_str().as_encoded_bytes())),
+            })
+        }
+        EvidenceInput::Pasted {
+            purpose,
+            origin,
+            text,
+            version,
+            run_id,
+        } => Ok(Snapshot {
+            purpose: *purpose,
+            origin: Origin::Pasted {
+                origin: origin.clone(),
+                version: version.clone(),
+                run_id: run_id.clone(),
+            },
+            excerpt: text.clone(),
+            sha256: digest(text.as_bytes()),
+            root_hash: None,
+        }),
+    }
+}
+
+fn end_of_range(start: u32, end: Option<u32>) -> Result<u32> {
+    let end = end.unwrap_or(start);
+    if start == 0 || end < start || end - start >= 40 {
+        return Err(Error::invalid(
+            "Select 1 to 40 lines using positive inclusive line numbers.",
+        ));
+    }
+    Ok(end)
+}
+
+fn check_excerpt(excerpt: &str) -> Result<()> {
+    check_text(excerpt, 2_000, "evidence excerpt")?;
+    if excerpt.lines().count() > 40 {
+        return Err(Error::invalid(
+            "An evidence excerpt supports at most 40 lines.",
+        ));
+    }
+    Ok(())
+}
+
+fn optional_text(value: &Option<String>, max: usize, field: &str) -> Result<()> {
+    if let Some(value) = value {
+        check_text(value, max, field)?;
+    }
+    Ok(())
+}
+
+pub fn snapshots(conn: &Connection, id: &str) -> Result<Vec<(String, Snapshot)>> {
+    let mut stmt =
+        conn.prepare("SELECT id, snapshot FROM evidence WHERE entry_id=?1 ORDER BY ordinal")?;
+    let rows = stmt.query_map([id], read_snapshot)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn read_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Snapshot)> {
+    let snapshot: String = row.get(1)?;
+    let snapshot = serde_json::from_str(&snapshot).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok((row.get(0)?, snapshot))
+}
+
+pub fn evidence_links(conn: &Connection, id: &str) -> Result<Vec<EvidenceLink>> {
+    Ok(snapshots(conn, id)?
+        .into_iter()
+        .map(|(id, evidence)| EvidenceLink {
+            reference_id: format!("evidence:{id}"),
+            purpose: evidence.purpose,
+        })
+        .collect())
+}
+
+pub fn open_entry(
+    conn: &Connection,
+    project: &Project,
+    reference: &str,
+    id: &str,
+    page: crate::model::Pagination,
+) -> Result<Page<OpenItem, OpenMeta>> {
+    validate_uuid(id)?;
+    let entry = conn
+        .query_row(
+            &format!("SELECT {ENTRY_FIELDS} FROM entries e WHERE id=?1 AND project_id=?2"),
+            params![id, project.id],
+            Entry::map,
+        )
+        .optional()?
+        .ok_or_else(reference_missing)?;
+    let evidence = snapshots(conn, id)?;
+    let max_seq: i64 = conn.query_row(
+        "SELECT max(seq) FROM entries WHERE investigation_id=?1",
+        [&entry.investigation],
+        |row| row.get(0),
+    )?;
+    let window = Window::new(page, &(&project.id, &reference, max_seq))?;
+    let meta = OpenMeta {
+        project_id: project.id.clone(),
+        reference_id: reference.to_owned(),
+        investigation_id: Some(entry.investigation.clone()),
+    };
+    let header_items = 1 + evidence.len() as i64;
+    let mut items = Vec::new();
+    if window.offset == 0 {
+        let links = evidence
+            .iter()
+            .map(|(id, snapshot)| EvidenceLink {
+                reference_id: format!("evidence:{id}"),
+                purpose: snapshot.purpose,
+            })
+            .collect();
+        items.push(OpenItem::Entry {
+            entry_id: entry.id,
+            sequence: entry.sequence,
+            recorded_at: entry.timestamp,
+            detail: entry.detail,
+            evidence: links,
+        });
+    }
+    for (id, snapshot) in evidence
+        .into_iter()
+        .skip((window.offset - 1).max(0) as usize)
+        .take(window.fetch() as usize - items.len())
+    {
+        items.push(open_snapshot(project, id, snapshot));
+    }
+
+    let mut query = conn.prepare(&format!(
+        "SELECT {ENTRY_FIELDS} FROM entries e WHERE investigation_id=?1 AND id<>?2 ORDER BY seq LIMIT ?3 OFFSET ?4"
+    ))?;
+    let timeline = query.query_map(
+        params![
+            entry.investigation,
+            id,
+            window.fetch() - items.len() as i64,
+            (window.offset - header_items).max(0),
+        ],
+        Entry::map,
+    )?;
+    for earlier in timeline {
+        let earlier = earlier?;
+        items.push(OpenItem::TimelineEntry {
+            reference_id: format!("entry:{}", earlier.id),
+            sequence: earlier.sequence,
+            recorded_at: earlier.timestamp,
+            kind: earlier.detail.kind,
+            summary: prefix(&earlier.detail.summary, 450).to_owned(),
+            version: earlier.detail.version,
+            verified: earlier.detail.verification.is_some(),
+        });
+    }
+    window.page(meta, items)
+}
+
+pub fn open_evidence(
+    conn: &Connection,
+    project: &Project,
+    reference: &str,
+    id: &str,
+    page: crate::model::Pagination,
+) -> Result<Page<OpenItem, OpenMeta>> {
+    validate_uuid(id)?;
+    let (evidence_id, snapshot) = conn.query_row(
+        "SELECT v.id, v.snapshot FROM evidence v JOIN entries e ON e.id=v.entry_id WHERE v.id=?1 AND e.project_id=?2",
+        params![id, project.id], read_snapshot,
+    ).optional()?.ok_or_else(reference_missing)?;
+    let window = Window::new(page, &(&project.id, &reference))?;
+    let meta = OpenMeta {
+        project_id: project.id.clone(),
+        reference_id: reference.to_owned(),
+        investigation_id: None,
+    };
+    window.page(meta, vec![open_snapshot(project, evidence_id, snapshot)])
+}
+
+fn open_snapshot(project: &Project, id: String, snapshot: Snapshot) -> OpenItem {
+    let current_status = current_status(
+        project,
+        &snapshot.origin,
+        &snapshot.sha256,
+        snapshot.root_hash.as_deref(),
+    );
+    OpenItem::Evidence {
+        reference_id: format!("evidence:{id}"),
+        purpose: snapshot.purpose,
+        origin: snapshot.origin,
+        excerpt: snapshot.excerpt,
+        sha256: snapshot.sha256,
+        current_status,
+    }
+}
+
+pub fn current_status(
+    project: &Project,
+    origin: &Origin,
+    hash: &str,
+    root_hash: Option<&str>,
+) -> CurrentStatus {
+    let Origin::File {
+        source_id,
+        path,
+        version,
+        ..
+    } = origin
+    else {
+        return CurrentStatus::NotApplicable;
+    };
+    let Some(source) = project.sources.get(source_id) else {
+        return CurrentStatus::Unavailable;
+    };
+    if root_hash.is_some_and(|old| old != digest(source.root.as_os_str().as_encoded_bytes())) {
+        return CurrentStatus::Changed;
+    }
+    match read_evidence(source, path) {
+        Ok(text) if text.hash == hash && &source.version == version => CurrentStatus::Matches,
+        Ok(_) => CurrentStatus::Changed,
+        Err(error) if error.code == "SOURCE_MISSING" => CurrentStatus::Missing,
+        Err(_) => CurrentStatus::Unavailable,
+    }
+}
+
+pub fn reference_missing() -> Error {
+    Error::new(
+        "REFERENCE_NOT_FOUND",
+        "Reference does not exist in this project. Search again for indexed file references.",
+    )
+}
+
+pub fn validate_uuid(id: &str) -> Result<()> {
+    if Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
+        return Ok(());
+    }
+    Err(Error::invalid("Use a canonical ID from a tool result."))
+}
+
+fn fresh_id() -> String {
+    Uuid::new_v4().to_string()
+}

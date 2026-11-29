@@ -1,0 +1,9 @@
+config_version = 1
+projects_dir = "projects"
+storage_dir = "storage"
+shared_context = "geral"
+
+[[business_rules]]
+id = "validacao-da-entrada"
+version = "1"
+text = "Em toda operação da demo, valide os parâmetros obrigatórios antes de iniciar um efeito."

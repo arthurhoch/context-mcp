@@ -1,0 +1,296 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+use reqwest::{Certificate, Client, Response, StatusCode, header};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Child,
+    time::timeout,
+};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_context-mcp");
+
+fn certificates(directory: &Path) -> Certificate {
+    let mut root = CertificateParams::new(Vec::new()).unwrap();
+    root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    root.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let root_key = KeyPair::generate().unwrap();
+    let ca = root.self_signed(&root_key).unwrap();
+    let issuer = Issuer::new(root, root_key);
+    let mut server = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let server_key = KeyPair::generate().unwrap();
+    let cert = server.signed_by(&server_key, &issuer).unwrap();
+    fs::write(directory.join("server.pem"), cert.pem()).unwrap();
+    fs::write(directory.join("server.key"), server_key.serialize_pem()).unwrap();
+    Certificate::from_der(ca.der().as_ref()).unwrap()
+}
+
+async fn start(config: &Path, directory: &Path) -> (Child, String) {
+    let mut child = tokio::process::Command::new(BINARY)
+        .arg("--config")
+        .arg(config)
+        .args([
+            "serve-https",
+            "--listen",
+            "127.0.0.1:0",
+            "--host",
+            "127.0.0.1",
+            "--cert",
+        ])
+        .arg(directory.join("server.pem"))
+        .arg("--key")
+        .arg(directory.join("server.key"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+    let message = timeout(Duration::from_secs(10), stderr.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let address = message.strip_prefix("HTTPS listening on ").expect(&message);
+    (child, format!("https://{address}/mcp"))
+}
+
+fn cli(config: &Path, args: &[&str]) -> Value {
+    let output = Command::new(BINARY)
+        .arg("--config")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "CLI failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn request(
+    client: &Client,
+    endpoint: &str,
+    method: &str,
+    params: Value,
+) -> reqwest::RequestBuilder {
+    client
+        .post(endpoint)
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-11-25")
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+}
+
+async fn result(response: Response) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("Mcp-Session-Id").is_none());
+    let payload: Value = response.json().await.unwrap();
+    assert!(payload.get("error").is_none(), "{payload}");
+    payload["result"].clone()
+}
+
+#[tokio::test]
+async fn https_authenticates_each_request_and_revokes_one_device_live() {
+    let root = tempfile::tempdir().unwrap();
+    let demo = root.path().join("demo");
+    let created = Command::new(BINARY)
+        .arg("demo")
+        .arg(&demo)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+    let config = demo.join("catalog.toml");
+    let ca = certificates(root.path());
+    let (mut server, endpoint) = start(&config, root.path()).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .add_root_certificate(ca)
+        .build()
+        .unwrap();
+
+    let untrusted = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert!(
+        request(&untrusted, &endpoint, "tools/list", json!({}))
+            .send()
+            .await
+            .unwrap_err()
+            .is_connect()
+    );
+    let unauth = request(&client, &endpoint, "tools/list", json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauth.headers()[header::WWW_AUTHENTICATE],
+        "Bearer realm=\"context-mcp\""
+    );
+    let invalid = request(&client, &endpoint, "tools/list", json!({}))
+        .bearer_auth(format!("ctxmcp_{}", "0".repeat(64)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+
+    let notebook = cli(&config, &["token", "create", "notebook"]);
+    let desktop = cli(&config, &["token", "create", "desktop"]);
+    let notebook_token = notebook["token"].as_str().unwrap();
+    let desktop_token = desktop["token"].as_str().unwrap();
+    assert!(notebook_token.len() == 71 && notebook_token != desktop_token);
+
+    let duplicate = Command::new(BINARY)
+        .arg("--config")
+        .arg(&config)
+        .args(["token", "create", "notebook"])
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert!(duplicate.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("TOKEN_ALREADY_EXISTS"));
+    let listed = cli(&config, &["token", "list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|token| token.get("token").is_none())
+    );
+
+    let initialized = result(
+        request(
+            &client,
+            &endpoint,
+            "initialize",
+            json!({
+                "protocolVersion":"2025-11-25",
+                "capabilities":{},
+                "clientInfo":{"name":"https-integration","version":"1"}
+            }),
+        )
+        .bearer_auth(notebook_token)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(initialized["serverInfo"]["name"], "context-mcp");
+    let listed = result(
+        request(&client, &endpoint, "tools/list", json!({}))
+            .bearer_auth(notebook_token)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(listed["tools"].as_array().unwrap().len(), 4);
+
+    for (name, value) in [
+        (header::ORIGIN, "https://outside.invalid"),
+        (header::HOST, "outside.invalid"),
+    ] {
+        let blocked = request(&client, &endpoint, "tools/list", json!({}))
+            .bearer_auth(notebook_token)
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    }
+    let oversized = client
+        .post(&endpoint)
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .bearer_auth(notebook_token)
+        .body(vec![b' '; 128 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let filtered = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({
+                "name":"record_context","arguments":{
+                    "project_id":"pw-fixture","idempotency_key":"secret-filter",
+                    "kind":"observation","summary":format!("sample {}", notebook_token)
+                }
+            }),
+        )
+        .bearer_auth(notebook_token)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        filtered["structuredContent"]["error"]["code"],
+        "CONTENT_FILTERED"
+    );
+    assert!(!filtered.to_string().contains(notebook_token));
+
+    let token_id = notebook["token_id"].as_str().unwrap();
+    let revoked = cli(&config, &["token", "revoke", token_id]);
+    assert!(revoked["revoked_at"].is_string());
+    assert_eq!(revoked, cli(&config, &["token", "revoke", token_id]));
+    let rejected = request(&client, &endpoint, "tools/list", json!({}))
+        .bearer_auth(notebook_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    let search = result(request(&client, &endpoint, "tools/call", json!({
+        "name":"search_context","arguments":{"project_id":"pw-fixture","query":"PW-MOEDA-042"}
+    })).bearer_auth(desktop_token).send().await.unwrap()).await;
+    assert!(
+        !search["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    server.kill().await.unwrap();
+    let (mut restarted, endpoint) = start(&config, root.path()).await;
+    assert_eq!(
+        request(&client, &endpoint, "tools/list", json!({}))
+            .bearer_auth(notebook_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&client, &endpoint, "tools/list", json!({}))
+            .bearer_auth(desktop_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    restarted.kill().await.unwrap();
+}

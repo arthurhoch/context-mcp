@@ -1,0 +1,33 @@
+{
+  "manifest_version": "0.3",
+  "name": "context-mcp",
+  "description": "Search project memory and retrieve evidence using your local context-mcp catalog.",
+  "author": {
+    "name": "Arthur Hoch",
+    "url": "https://github.com/arthurhoch"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arthurhoch/context-mcp"
+  },
+  "documentation": "https://github.com/arthurhoch/context-mcp#readme",
+  "support": "https://github.com/arthurhoch/context-mcp/issues",
+  "server": {
+    "type": "binary",
+    "mcp_config": {
+      "args": [
+        "--config",
+        "${user_config.config_path}",
+        "serve"
+      ]
+    }
+  },
+  "user_config": {
+    "config_path": {
+      "type": "file",
+      "title": "Global configuration",
+      "description": "Select the context-mcp catalog TOML for this client.",
+      "required": true
+    }
+  }
+}

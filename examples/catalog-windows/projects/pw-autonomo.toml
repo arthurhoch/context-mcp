@@ -1,0 +1,17 @@
+id = "pw-autonomo"
+description = "Scripts e documentação do projeto pw-autonomo."
+
+[[sources]]
+id = "projeto"
+root = 'F:\PERFECT_WORLD_DEV\pw-autonomo'
+kind = "code"
+include = ["**/*.ps1", "**/*.psm1", "**/*.md"]
+exclude = ["**/fixtures/privadas", "**/fixtures/privadas/**"]
+
+# Exemplo. Ajuste para a subpasta exata do material que pode ser indexado.
+[[sources]]
+id = "manual-de-envio"
+root = 'F:\PERFECT_WORLD_DEV\acervo\guias\envio-moedas'
+kind = "docs"
+version = "guia-revisao-exemplo"
+include = ["**/*.md", "**/*.txt"]

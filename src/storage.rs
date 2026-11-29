@@ -1,0 +1,189 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+
+use crate::error::{Error, Result};
+
+const DB_FILE: &str = "context.sqlite3";
+const APPLICATION_ID: i64 = 0x4354_584D;
+const SCHEMA_VERSION: i64 = 1;
+const BUSY_WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+pub struct Storage {
+    path: PathBuf,
+}
+
+impl Storage {
+    pub fn initialize(directory: &Path) -> Result<Self> {
+        private_dir(directory, true)?;
+        let storage = Self {
+            path: directory.join(DB_FILE),
+        };
+        let mut conn = storage
+            .connect_with(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
+        let deadline = Instant::now() + BUSY_WAIT;
+        loop {
+            match initialize(&mut conn) {
+                Err(error) if error.retryable && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(25))
+                }
+                result => {
+                    result?;
+                    return Ok(storage);
+                }
+            }
+        }
+    }
+
+    pub fn connect(&self) -> Result<Connection> {
+        self.connect_with(OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    pub fn read_existing(directory: &Path) -> Result<Connection> {
+        let storage = Self {
+            path: directory.join(DB_FILE),
+        };
+        let conn = storage.connect_with(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        verify_header(&conn)?;
+        Ok(conn)
+    }
+
+    fn connect_with(&self, flags: OpenFlags) -> Result<Connection> {
+        open_database(&self.path, flags)
+    }
+
+    pub fn backup(directory: &Path, destination: &Path) -> Result<()> {
+        let storage = Self {
+            path: directory.join(DB_FILE),
+        };
+        let conn = storage.connect()?;
+        verify_header(&conn)?;
+        snapshot(&conn, destination)
+    }
+
+    pub fn restore(source: &Path, destination: &Path) -> Result<()> {
+        let conn = Self::read_existing(source)?;
+        let integrity: String =
+            conn.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            return Err(Error::new(
+                "STORAGE_ERROR",
+                "Backup failed the SQLite integrity check.",
+            ));
+        }
+        snapshot(&conn, destination)
+    }
+}
+
+pub fn open_database(path: &Path, flags: OpenFlags) -> Result<Connection> {
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && !metadata.is_file()
+    {
+        return Err(Error::new(
+            "STORAGE_ERROR",
+            "Storage requires a regular SQLite file.",
+        ));
+    }
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY_WAIT)?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;",
+    )?;
+    Ok(conn)
+}
+
+fn initialize(conn: &mut Connection) -> Result<()> {
+    {
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let app: i64 = transaction.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if app == 0 && version == 0 {
+            let count: i64 =
+                transaction
+                    .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+            if count != 0 {
+                return Err(incompatible());
+            }
+            transaction.execute_batch(include_str!("schema.sql"))?;
+            transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else {
+            verify_header(&transaction)?;
+        }
+        transaction.commit()?;
+    }
+
+    let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if journal != "wal" {
+        let switched: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if switched != "wal" {
+            return Err(Error::new(
+                "STORAGE_ERROR",
+                "Storage requires WAL support on a local filesystem.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_header(conn: &Connection) -> Result<()> {
+    let app: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if app != APPLICATION_ID || version != SCHEMA_VERSION {
+        return Err(incompatible());
+    }
+    Ok(())
+}
+
+fn incompatible() -> Error {
+    Error::new(
+        "SCHEMA_UNSUPPORTED",
+        "Storage is not a supported context-mcp database.",
+    )
+}
+
+fn snapshot(conn: &Connection, destination: &Path) -> Result<()> {
+    let path = destination.join(DB_FILE);
+    let name = path
+        .to_str()
+        .ok_or_else(|| Error::invalid("Backup and restore paths must be Unicode."))?;
+    private_dir(destination, false)?;
+    if let Err(error) = conn.execute("VACUUM INTO ?1", params![name]) {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_dir(destination);
+        return Err(error.into());
+    }
+    // VACUUM INTO can finish without an explicit fsync of its output.
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
+    #[cfg(unix)]
+    {
+        fs::File::open(destination)?.sync_all()?;
+        fs::File::open(
+            destination
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?
+        .sync_all()?;
+    }
+    Ok(())
+}
+
+pub fn private_dir(directory: &Path, recursive: bool) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory)?;
+    Ok(())
+}

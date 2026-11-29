@@ -1,0 +1,4 @@
+[simulacao-002] FIXTURE SINTÉTICA
+[simulacao-002] EnviarMoedas.ps1: RecipientId preenchido com id fictício
+[simulacao-002] RESULTADO: destinatário aceito, PW-MOEDA-042 não ocorreu
+[simulacao-002] A simulação não movimentou moedas

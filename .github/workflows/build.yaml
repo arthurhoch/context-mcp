@@ -1,0 +1,121 @@
+name: Build packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x64, binary: target/release/context-mcp }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64, binary: target/release/context-mcp }
+          - { runner: macos-15-intel, platform: macos-x64, binary: target/release/context-mcp }
+          - { runner: macos-15, platform: macos-arm64, binary: target/release/context-mcp }
+          - { runner: windows-2025, platform: windows-x64, target: x86_64-pc-windows-msvc, binary: target/x86_64-pc-windows-msvc/release/context-mcp.exe }
+          - { runner: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc, binary: target/aarch64-pc-windows-msvc/release/context-mcp.exe }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Activate pinned toolchain
+        run: rustup show
+      - name: Link the Windows C runtime statically
+        if: runner.os == 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          printf 'CARGO_BUILD_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
+          printf 'RUSTFLAGS=-C target-feature=+crt-static\n' >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: rust-${{ matrix.platform }}-
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --all-targets --locked
+      - name: Release build
+        run: cargo build --release --locked
+      - name: Package binary, demo and configuration examples
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          package="dist/context-mcp-$PLATFORM"
+          mkdir -p "$package"
+          cp "$BINARY" README.md AGENTS.md "$package/"
+          cp -R docs examples .agents "$package/"
+          demo_parent="$(mktemp -d)"
+          "$BINARY" --version
+          "$BINARY" demo "$demo_parent/demo"
+          "$BINARY" --config "$demo_parent/demo/catalog.toml" validate
+          "$BINARY" --config "$demo_parent/demo/catalog.toml" index pw-fixture
+          test -s "$demo_parent/demo/investigacao.md"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export PACKAGE_DIR="$package"
+            export ARCHIVE_PATH="$package.zip"
+            # PowerShell expands these environment variables, not Bash.
+            # shellcheck disable=SC2016
+            pwsh -NoProfile -Command 'Compress-Archive -Path $env:PACKAGE_DIR -DestinationPath $env:ARCHIVE_PATH'
+          else
+            tar -czf "$package.tar.gz" -C dist "context-mcp-$PLATFORM"
+          fi
+      - name: Package and test MCPB bundle
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          package="dist/context-mcp-$PLATFORM"
+          binary_name="${BINARY##*/}"
+          version="$(cargo metadata --no-deps --locked --format-version=1 | jq -r '.packages[0].version')"
+          case "$PLATFORM" in
+            macos-*) os=darwin ;;
+            windows-*) os=win32 ;;
+            linux-*) os=linux ;;
+            *) exit 1 ;;
+          esac
+          jq --arg version "$version" --arg platform "$PLATFORM" --arg os "$os" --arg binary "$binary_name" \
+            '.version = $version | .display_name = ("Context MCP (" + $platform + ")") |
+             .server.entry_point = $binary | .server.mcp_config.command = ("${__dirname}/" + $binary) |
+             .compatibility.platforms = [$os]' \
+            packaging/manifest.template.json > "$package/manifest.json"
+          npx --yes @anthropic-ai/mcpb@2.1.2 pack "$package" "$package.mcpb"
+          unpacked="dist/unpacked-$PLATFORM"
+          npx --yes @anthropic-ai/mcpb@2.1.2 unpack "$package.mcpb" "$unpacked"
+          cmp "$BINARY" "$unpacked/$binary_name"
+          export CONTEXT_MCP_TEST_BINARY="$unpacked/$binary_name"
+          cargo test --locked --test stdio demo_resolves_an_error_to_cause_and_verification_in_two_calls
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: context-mcp-${{ matrix.platform }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.mcpb
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "context-mcp hook cursor", "timeout": 12 }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "context-mcp hook cursor", "timeout": 12, "failClosed": true }
+    ],
+    "stop": [
+      { "command": "context-mcp hook cursor", "timeout": 12 }
+    ],
+    "sessionEnd": [
+      { "command": "context-mcp hook cursor", "timeout": 12 }
+    ]
+  }
+}

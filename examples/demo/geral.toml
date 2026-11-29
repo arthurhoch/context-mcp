@@ -1,0 +1,9 @@
+id = "geral"
+description = "Padrões de código e convenções compartilhadas na demo."
+
+[[sources]]
+id = "padroes"
+root = "../shared-guides"
+kind = "docs"
+version = "padroes-v1"
+include = ["**/*.md"]

@@ -1,0 +1,8 @@
+id = "pw-coletor144"
+description = "Scripts e documentação do projeto pw-coletor144."
+
+[[sources]]
+id = "projeto"
+root = 'F:\PERFECT_WORLD_DEV\pw-coletor144'
+kind = "code"
+include = ["**/*.ps1", "**/*.psm1", "**/*.md"]

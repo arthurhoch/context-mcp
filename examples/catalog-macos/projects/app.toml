@@ -1,0 +1,20 @@
+id = "app-exemplo"
+description = "Backend Quarkus, frontend Angular e biblioteca Rust."
+
+[[sources]]
+id = "backend"
+root = "/Users/exemplo/projetos/backend/src"
+kind = "code"
+include = ["**/*.java", "**/*.properties"]
+
+[[sources]]
+id = "frontend"
+root = "/Users/exemplo/projetos/frontend/src"
+kind = "code"
+include = ["**/*.ts", "**/*.html", "**/*.scss"]
+
+[[sources]]
+id = "biblioteca"
+root = "/Users/exemplo/projetos/biblioteca/src"
+kind = "code"
+include = ["**/*.rs"]

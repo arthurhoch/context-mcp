@@ -1,0 +1,1014 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tempfile::{TempDir, tempdir};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout},
+    time::timeout,
+};
+
+fn binary() -> std::ffi::OsString {
+    std::env::var_os("CONTEXT_MCP_TEST_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_context-mcp").into())
+}
+
+struct Client {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Client {
+    async fn start(config: &Path) -> Self {
+        let mut process = tokio::process::Command::new(binary());
+        let mut child = process
+            .args(["--config"])
+            .arg(config)
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut client = Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            id: 1,
+        };
+        let initialized = client
+            .rpc(
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-11-25",
+                    "capabilities":{},
+                    "clientInfo":{"name":"context-test","version":"1"}
+                }),
+            )
+            .await;
+        assert_eq!(initialized["serverInfo"]["name"], "context-mcp");
+        client
+            .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await;
+        client
+    }
+
+    async fn send(&mut self, value: Value) {
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        self.input.write_all(&bytes).await.unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> u64 {
+        let id = self.id;
+        self.id += 1;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        id
+    }
+
+    async fn response(&mut self, id: u64) -> Value {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let mut line = String::new();
+                assert!(
+                    self.output.read_line(&mut line).await.unwrap() > 0,
+                    "server exited"
+                );
+                let value: Value =
+                    serde_json::from_str(&line).expect("stdout must contain JSON-RPC only");
+                if value["id"] == id {
+                    assert!(value.get("error").is_none(), "protocol error: {value}");
+                    return value["result"].clone();
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let id = self.request(method, params).await;
+        self.response(id).await
+    }
+
+    async fn call(&mut self, name: &str, arguments: Value) -> Value {
+        self.rpc("tools/call", call(name, arguments)).await
+    }
+
+    async fn ok(&mut self, name: &str, arguments: Value) -> Value {
+        content(self.call(name, arguments).await)
+    }
+
+    async fn error(&mut self, name: &str, arguments: Value, code: &str) {
+        let result = self.call(name, arguments).await;
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(
+            result["structuredContent"]["error"]["code"], code,
+            "{result}"
+        );
+    }
+
+    async fn close(self) {
+        let Self {
+            mut child, input, ..
+        } = self;
+        drop(input);
+        let status = timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+fn content(result: Value) -> Value {
+    assert_eq!(result["isError"], false, "{result}");
+    let value = result["structuredContent"].clone();
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), value);
+    assert!(text.len() <= 16_384);
+    value
+}
+
+fn call(name: &str, arguments: Value) -> Value {
+    json!({"name": name, "arguments": arguments})
+}
+
+struct Fixture {
+    folder: TempDir,
+    config: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let folder = tempdir().unwrap();
+        let config = folder.path().join("catalog.toml");
+        fs::write(
+            &config,
+            "config_version=1\nprojects_dir='catalog/projects'\nstorage_dir='data'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(folder.path().join("catalog/projects")).unwrap();
+        let fixture = Self { folder, config };
+        for project in ["primary", "other"] {
+            fixture.add_project(project, "");
+        }
+        fixture
+    }
+
+    fn add_project(&self, project: &str, options: &str) {
+        fs::create_dir_all(self.folder.path().join(project)).unwrap();
+        fs::write(
+            self.folder
+                .path()
+                .join(format!("catalog/projects/{project}.toml")),
+            format!(
+                "id='{project}'\ndescription='Synthetic project {project}'\n{options}\n\
+                 [[sources]]\nid='code'\nroot='../../{project}'\nkind='code'\nversion='test-v1'\n\
+                 include=['**/*.ps1','**/*.md','**/*.txt']\nexclude=['**/ignored/**']\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn source(&self, path: &str) -> PathBuf {
+        self.folder.path().join("primary").join(path)
+    }
+
+    fn index(&self) -> Value {
+        run(Command::new(binary())
+            .arg("--config")
+            .arg(&self.config)
+            .args(["index", "primary"]))
+    }
+}
+
+fn run(command: &mut Command) -> Value {
+    serde_json::from_slice(&successful_output(command).stdout).unwrap()
+}
+
+fn successful_output(command: &mut Command) -> Output {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn read(project: &str, reference: &Value) -> Value {
+    json!({"project_id":project,"reference_id":reference})
+}
+
+fn record(key: &str, summary: &str) -> Value {
+    json!({"project_id":"primary","idempotency_key":key,"kind":"observation","summary":summary})
+}
+
+fn items(value: &Value) -> &[Value] {
+    value["items"].as_array().unwrap()
+}
+
+#[tokio::test]
+async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
+    let root = tempdir().unwrap();
+    let demo = root.path().join("demo");
+    let created = run(Command::new(binary()).arg("demo").arg(&demo));
+    let config = demo.join("catalog.toml");
+    let refused = Command::new(binary())
+        .arg("demo")
+        .arg(&demo)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    run(Command::new(binary())
+        .arg("--config")
+        .arg(&config)
+        .arg("validate"));
+    let index = run(Command::new(binary())
+        .arg("--config")
+        .arg(&config)
+        .args(["index", "pw-fixture"]));
+    assert_eq!(index["indexed_files"], 3);
+
+    let mut client = Client::start(&config).await;
+    let tools = client.rpc("tools/list", json!({})).await;
+    let tools = tools["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    for name in [
+        "list_projects",
+        "search_context",
+        "open_reference",
+        "record_context",
+    ] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["outputSchema"]["type"], "object");
+        if name != "list_projects" {
+            assert!(
+                tool["inputSchema"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("project_id"))
+            );
+        }
+    }
+    let projects = client.ok("list_projects", json!({})).await;
+    assert_eq!(projects["items"][0]["project_id"], "geral");
+    assert_eq!(projects["items"][0]["is_shared"], true);
+    assert_eq!(
+        projects["items"][1]["related_projects"],
+        json!(["pw-utilitarios"])
+    );
+    let hits = client.ok("search_context", json!({
+        "project_id":"pw-fixture","query":"Já tivemos o erro PW-MOEDA-042 no EnviarMoedas.ps1?"
+    })).await;
+    assert_eq!(hits["meta"]["index_state"], "ready");
+    assert_eq!(hits["items"][0]["kind"], "verified_fix");
+    assert_eq!(hits["items"][1]["kind"], "diagnosis");
+    assert_eq!(hits["items"][0]["version"], "fixture-v1");
+    assert_eq!(
+        hits["items"][0]["investigation_id"],
+        created["investigation_id"]
+    );
+    let opened = client
+        .ok(
+            "open_reference",
+            read("pw-fixture", &hits["items"][0]["reference_id"]),
+        )
+        .await;
+    let evidence = items(&opened);
+    assert_eq!(evidence[1]["purpose"], "cause");
+    assert_eq!(evidence[1]["origin"]["path"], "EnviarMoedas.ps1");
+    assert_eq!(evidence[1]["current_status"], "matches");
+    assert!(
+        evidence[1]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("throw 'PW-MOEDA-042")
+    );
+    assert_eq!(evidence[2]["purpose"], "verification");
+    assert_eq!(evidence[2]["origin"]["run_id"], "simulacao-002");
+    assert!(
+        evidence[2]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("destinatário aceito")
+    );
+    assert!(
+        evidence.iter().any(|item| item["kind"] == "attempt"
+            && item["summary"].as_str().unwrap().contains("timeout"))
+    );
+    let first = client
+        .ok(
+            "open_reference",
+            json!({
+                "project_id":"pw-fixture","reference_id":hits["items"][0]["reference_id"],"limit":1
+            }),
+        )
+        .await;
+    assert_eq!(first["items"][0]["type"], "entry");
+    let following = client
+        .ok(
+            "open_reference",
+            json!({
+                "project_id":"pw-fixture","reference_id":hits["items"][0]["reference_id"],
+                "limit":2, "cursor":first["next_cursor"]
+            }),
+        )
+        .await;
+    assert_eq!(following["items"][0], evidence[1]);
+    assert_eq!(following["items"][1], evidence[2]);
+    println!(
+        "demo search result {}\ndiagnosis {}\ncause {}\nverification {}",
+        hits["items"][0]["reference_id"],
+        hits["items"][1]["reference_id"],
+        evidence[1],
+        evidence[2]
+    );
+    client.close().await;
+}
+
+#[tokio::test]
+async fn markdown_exports_saved_timeline_versions_and_evidence() {
+    let root = tempdir().unwrap();
+    let demo = root.path().join("demo");
+    let created = run(Command::new(binary()).arg("demo").arg(&demo));
+    let config = demo.join("catalog.toml");
+    let investigation = created["investigation_id"].as_str().unwrap();
+    let mut export = Command::new(binary());
+    export
+        .arg("--config")
+        .arg(&config)
+        .args(["export", "pw-fixture", investigation]);
+    let before = successful_output(&mut export).stdout;
+    assert_eq!(
+        before,
+        fs::read(created["markdown"].as_str().unwrap()).unwrap()
+    );
+    let before = String::from_utf8(before).unwrap();
+    let positions: Vec<_> = ["symptom", "attempt", "diagnosis", "verified_fix"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| before.find(&format!("### {} · {kind}\n", i + 1)).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(before.contains("Versão do registro: ` fixture-v1 `"));
+    assert!(before.contains("Versão da evidência: ` fixture-v1 `"));
+    assert!(before.contains("simulacao-002.log:2–4"));
+    assert!(before.contains("RESULTADO: destinatário aceito"));
+    assert!(before.contains("2f01ed4102f16d64aee28866a1eb8d7ccd3c2f7610a04eb832caaf595b138921"));
+
+    fs::remove_file(demo.join("pw-src/EnviarMoedas.ps1")).unwrap();
+    assert_eq!(before.as_bytes(), successful_output(&mut export).stdout);
+
+    let mut client = Client::start(&config).await;
+    let excerpt = "```md\n<img src=https://example.invalid/image>\n```";
+    let added = client.ok("record_context", json!({
+        "project_id":"pw-fixture","investigation_id":investigation,"idempotency_key":"extra-run",
+        "kind":"observation","summary":"Outro recorte de fixture","version":"fixture-v2",
+        "evidence":[{"type":"pasted","purpose":"context","origin":"saída fictícia",
+            "text":excerpt,"version":"recorte-v3","run_id":"extra-run"}]
+    })).await;
+    let stored = client
+        .ok(
+            "open_reference",
+            read("pw-fixture", &added["evidence"][0]["reference_id"]),
+        )
+        .await;
+    let after = String::from_utf8(successful_output(&mut export).stdout).unwrap();
+    assert!(after.starts_with(&before));
+    assert!(after.contains("fixture-v2"));
+    assert!(after.contains("recorte-v3"));
+    assert!(after.contains(stored["items"][0]["sha256"].as_str().unwrap()));
+    assert!(after.contains(&format!("\n````\n{excerpt}\n````\n")));
+    let wrong_project = Command::new(binary())
+        .arg("--config")
+        .arg(&config)
+        .args(["export", "geral", investigation])
+        .output()
+        .unwrap();
+    assert!(!wrong_project.status.success());
+    assert!(wrong_project.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&wrong_project.stderr).contains("INVESTIGATION_NOT_FOUND"));
+    client.close().await;
+}
+
+#[tokio::test]
+async fn search_uses_shared_and_direct_projects_with_references_to_the_right_owner() {
+    let fixture = Fixture::new();
+    fs::write(&fixture.config, "config_version=1\nprojects_dir='catalog/projects'\nstorage_dir='data'\nshared_context='geral'\n").unwrap();
+    fixture.add_project("primary", "related_projects=['other','geral']");
+    fixture.add_project("other", "related_projects=['unlinked']");
+    fixture.add_project("unlinked", "");
+    fixture.add_project("geral", "");
+    let guide = fixture.folder.path().join("geral/padroes.md");
+    fs::write(&guide, "TraceAnchor é o padrão geral de correlação.").unwrap();
+    run(Command::new(binary())
+        .arg("--config")
+        .arg(&fixture.config)
+        .args(["index", "geral"]));
+
+    let mut client = Client::start(&fixture.config).await;
+    for project in ["primary", "other", "unlinked"] {
+        let mut request = record("trace", "TraceAnchor foi observado na execução");
+        request["project_id"] = json!(project);
+        client.ok("record_context", request).await;
+    }
+    let mut query = json!({"project_id":"primary","query":"TraceAnchor"});
+    let all = client.ok("search_context", query.clone()).await;
+    let hits = items(&all);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(all["meta"]["index_state"], "not_indexed");
+    assert_eq!(all["meta"]["searched_projects"][1]["project_id"], "geral");
+    assert_eq!(all["meta"]["searched_projects"][1]["index_state"], "ready");
+    for project in ["primary", "other", "geral"] {
+        let hit = hits
+            .iter()
+            .find(|hit| hit["project_id"] == project)
+            .unwrap();
+        let opened = client
+            .ok("open_reference", read(project, &hit["reference_id"]))
+            .await;
+        assert_eq!(opened["meta"]["project_id"], project);
+        if project != "primary" {
+            client
+                .error(
+                    "open_reference",
+                    read("primary", &hit["reference_id"]),
+                    "REFERENCE_NOT_FOUND",
+                )
+                .await;
+        }
+    }
+
+    let page = client
+        .ok(
+            "search_context",
+            json!({
+                "project_id":"primary","query":"TraceAnchor","limit":1
+            }),
+        )
+        .await;
+    assert_eq!(items(&page), &hits[..1]);
+    let tail = client
+        .ok(
+            "search_context",
+            json!({
+                "project_id":"primary","query":"TraceAnchor","cursor":page["next_cursor"]
+            }),
+        )
+        .await;
+    assert_eq!(items(&tail), &hits[1..]);
+    for (scope, expected) in [
+        ("project", HashSet::from(["primary"])),
+        ("shared", HashSet::from(["geral"])),
+        ("related", HashSet::from(["geral", "other"])),
+    ] {
+        query["scope"] = json!(scope);
+        let response = client.ok("search_context", query.clone()).await;
+        let seen = items(&response)
+            .iter()
+            .map(|item| item["project_id"].as_str().unwrap())
+            .collect::<HashSet<_>>();
+        assert_eq!(seen, expected);
+    }
+
+    let via_unlinked = client
+        .ok(
+            "search_context",
+            json!({
+                "project_id":"unlinked","query":"TraceAnchor","version":"test-v1"
+            }),
+        )
+        .await;
+    assert_eq!(items(&via_unlinked).len(), 1);
+    assert_eq!(via_unlinked["items"][0]["project_id"], "geral");
+    fs::write(guide, "TraceAnchor ganhou um novo texto no guia geral.").unwrap();
+    query["scope"] = json!("all");
+    let stale = client.ok("search_context", query).await;
+    assert_eq!(
+        stale["meta"]["searched_projects"][1]["index_state"],
+        "stale"
+    );
+    assert_eq!(items(&stale).len(), 2);
+    client.close().await;
+
+    fs::write(
+        fixture.folder.path().join("catalog/projects/geral.toml"),
+        "id='geral'\ndescription='Decisões comuns sem fontes de arquivo'\n",
+    )
+    .unwrap();
+    let mut client = Client::start(&fixture.config).await;
+    let shared_decision = client
+        .ok(
+            "record_context",
+            json!({
+                "project_id":"geral","idempotency_key":"convention","kind":"decision",
+                "summary":"LogConventionFixture descreve o padrão de correlação."
+            }),
+        )
+        .await;
+    let found = client
+        .ok(
+            "search_context",
+            json!({
+                "project_id":"unlinked","query":"LogConventionFixture"
+            }),
+        )
+        .await;
+    assert_eq!(
+        found["items"][0]["reference_id"],
+        shared_decision["reference_id"]
+    );
+    assert_eq!(found["items"][0]["project_id"], "geral");
+    client.close().await;
+}
+
+#[tokio::test]
+async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
+    let fixture = Fixture::new();
+    let mut client = Client::start(&fixture.config).await;
+    let query = json!({"project_id":"primary","query":"EnviarMoedas.ps1"});
+    client
+        .error(
+            "search_context",
+            json!({"project_id":"primary","query":"EnviarMoedas.ps1","scope":"shared"}),
+            "SHARED_CONTEXT_NOT_CONFIGURED",
+        )
+        .await;
+    let empty = client.ok("search_context", query.clone()).await;
+    assert_eq!(empty["meta"]["index_state"], "not_indexed");
+    fixture.index();
+    let empty = client.ok("search_context", query.clone()).await;
+    assert_eq!(empty["meta"]["index_state"], "empty");
+
+    let path = fixture.source("scripts");
+    fs::create_dir(&path).unwrap();
+    let script = path.join("EnviarMoedas.ps1");
+    let original = "# ORIGINAL-042\nthrow 'Destinatário ausente'\n";
+    let utf16: Vec<_> = [0xff, 0xfe]
+        .into_iter()
+        .chain(original.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    fs::write(&script, utf16).unwrap();
+    fs::write(
+        fixture.source("UNCHANGED.md"),
+        "Unrelated build convention.",
+    )
+    .unwrap();
+    assert_eq!(
+        client.ok("search_context", query.clone()).await["meta"]["index_state"],
+        "stale"
+    );
+    let first = fixture.index();
+    assert_eq!(first["indexed_files"], 2);
+    assert_eq!(first["changed_files"], 2);
+    assert_eq!(fixture.index()["changed_files"], 0);
+    let by_path = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","query":"scripts\\EnviarMoedas.ps1","version":"test-v1"}),
+        )
+        .await;
+    assert_eq!(by_path["items"][0]["path"], "scripts/EnviarMoedas.ps1");
+    let index_ref = &by_path["items"][0]["reference_id"];
+    let no_hits = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","query":"Zoortanex"}),
+        )
+        .await;
+    assert_eq!(no_hits["meta"]["index_state"], "ready");
+    assert!(items(&no_hits).is_empty());
+
+    let request = json!({"project_id":"primary","idempotency_key":"remember-cause","kind":"diagnosis",
+        "summary":"ORIGINAL-042 diagnosis", "evidence":[{
+            "type":"file","purpose":"cause","source_id":"code","path":"scripts\\EnviarMoedas.ps1","start_line":2
+        }]
+    });
+    let saved = client.ok("record_context", request.clone()).await;
+    let reference = &saved["evidence"][0]["reference_id"];
+    let evidence = client
+        .ok("open_reference", read("primary", reference))
+        .await;
+    assert_eq!(evidence["items"][0]["current_status"], "matches");
+
+    fs::write(&script, "# MODIFIED-888\nEmit a successful result\n").unwrap();
+    for old_reference in [index_ref, reference] {
+        let historic = client
+            .ok("open_reference", read("primary", old_reference))
+            .await;
+        assert_eq!(historic["items"][0]["current_status"], "changed");
+        assert!(
+            historic["items"][0]["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("Destinatário ausente")
+        );
+    }
+    assert_eq!(fixture.index()["changed_files"], 1);
+    client
+        .error(
+            "open_reference",
+            read("primary", index_ref),
+            "REFERENCE_NOT_FOUND",
+        )
+        .await;
+    fs::remove_file(&script).unwrap();
+    assert_eq!(fixture.index()["removed_files"], 1);
+    let historic = client
+        .ok("open_reference", read("primary", reference))
+        .await;
+    assert_eq!(
+        historic["items"][0]["excerpt"],
+        "throw 'Destinatário ausente'"
+    );
+    assert_eq!(historic["items"][0]["current_status"], "missing");
+    assert_eq!(
+        client.ok("record_context", request).await["entry_id"],
+        saved["entry_id"]
+    );
+
+    let correction = client.ok("record_context", json!({"project_id":"primary","idempotency_key":"correction",
+        "investigation_id":saved["investigation_id"],"supersedes":saved["entry_id"],"kind":"contradiction",
+        "summary":"ORIGINAL-042 no longer reproduces in the new file."
+    })).await;
+    let reopened = client
+        .ok("open_reference", read("primary", &saved["reference_id"]))
+        .await;
+    assert!(
+        items(&reopened)
+            .iter()
+            .any(|entry| entry["reference_id"] == correction["reference_id"])
+    );
+
+    let offline = fixture.folder.path().join("offline");
+    fs::rename(fixture.source(""), &offline).unwrap();
+    let failed = Command::new(binary())
+        .arg("--config")
+        .arg(&fixture.config)
+        .args(["index", "primary", "--rebuild"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let mut after_restart = Client::start(&fixture.config).await;
+    let offline_result = after_restart
+        .ok(
+            "search_context",
+            json!({"project_id":"primary", "query":"ORIGINAL-042"}),
+        )
+        .await;
+    assert_eq!(offline_result["meta"]["index_state"], "unavailable");
+    assert!(
+        items(&offline_result)
+            .iter()
+            .any(|item| item["reference_id"] == saved["reference_id"])
+    );
+    fs::rename(offline, fixture.source("")).unwrap();
+    assert_eq!(fixture.index()["changed_files"], 0);
+    let rebuilt = run(Command::new(binary())
+        .arg("--config")
+        .arg(&fixture.config)
+        .args(["index", "primary", "--rebuild"]));
+    assert_eq!(rebuilt["changed_files"], 1);
+    let historic = after_restart
+        .ok("open_reference", read("primary", reference))
+        .await;
+    assert_eq!(
+        historic["items"][0]["excerpt"],
+        "throw 'Destinatário ausente'"
+    );
+}
+
+#[tokio::test]
+async fn filters_files_paste_and_cross_project_references() {
+    let fixture = Fixture::new();
+    fs::write(fixture.folder.path().join("outside.txt"), "OUTSIDEMARKER").unwrap();
+    for folder in ["logs", "target", "ignored"] {
+        fs::create_dir(fixture.source(folder)).unwrap();
+        fs::write(
+            fixture.source(&format!("{folder}/report.txt")),
+            "FILTERMARKER",
+        )
+        .unwrap();
+    }
+    fs::write(fixture.source(".env"), "TOPSECRET=fixture").unwrap();
+    fs::write(
+        fixture.source("example.md"),
+        "FILTERMARKER\napi_key = sample-disposable-value",
+    )
+    .unwrap();
+    fs::write(fixture.source("blob.txt"), b"FILTERMARKER\0\0").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        fixture.folder.path().join("outside.txt"),
+        fixture.source("link.txt"),
+    )
+    .unwrap();
+
+    let index = fixture.index();
+    assert_eq!(index["indexed_files"], 0);
+    let mut client = Client::start(&fixture.config).await;
+    assert!(
+        items(
+            &client
+                .ok(
+                    "search_context",
+                    json!({"project_id":"primary","query":"FILTERMARKER"})
+                )
+                .await
+        )
+        .is_empty()
+    );
+    for path in [
+        "../outside.txt",
+        "..\\outside.txt",
+        "/outside.txt",
+        "C:\\outside.txt",
+        "x.txt:stream",
+        ".env",
+        "logs/report.txt",
+        "example.md",
+        "blob.txt",
+    ] {
+        let mut request = record("blocked-reference", "Check an excluded path");
+        request["evidence"] = json!([{"type":"file","source_id":"code","path":path,"start_line":1,"purpose":"context"}]);
+        client.error("record_context", request, "PATH_DENIED").await;
+    }
+    #[cfg(unix)]
+    {
+        let mut request = record("blocked-link", "Check an excluded path");
+        request["evidence"] = json!([{"type":"file","source_id":"code","path":"link.txt","start_line":1,"purpose":"context"}]);
+        client.error("record_context", request, "PATH_DENIED").await;
+    }
+
+    let mut pasted = record("paste", "Observed the simulated test result");
+    pasted["kind"] = json!("verified_fix");
+    client
+        .error("record_context", pasted.clone(), "INVALID_ARGUMENT")
+        .await;
+    pasted["verification"] = json!("CLI accepted a fixture identifier");
+    pasted["evidence"] = json!([{"type":"pasted","purpose":"verification","origin":"test stdout","text":"password: fake-example"}]);
+    client
+        .error("record_context", pasted.clone(), "CONTENT_FILTERED")
+        .await;
+    pasted["evidence"][0]["text"] = json!("x".repeat(2_001));
+    client
+        .error("record_context", pasted.clone(), "INVALID_ARGUMENT")
+        .await;
+    pasted["evidence"][0]["text"] = json!("ACCEPTED: fixture id 123");
+    let saved = client.ok("record_context", pasted.clone()).await;
+    let ref_id = &saved["evidence"][0]["reference_id"];
+    let read_back = client.ok("open_reference", read("primary", ref_id)).await;
+    assert_eq!(read_back["items"][0]["origin"]["type"], "pasted");
+    assert_eq!(read_back["items"][0]["current_status"], "not_applicable");
+    client
+        .error(
+            "open_reference",
+            read("other", ref_id),
+            "REFERENCE_NOT_FOUND",
+        )
+        .await;
+    client
+        .error(
+            "open_reference",
+            read("other", &saved["reference_id"]),
+            "REFERENCE_NOT_FOUND",
+        )
+        .await;
+    assert!(
+        items(
+            &client
+                .ok(
+                    "search_context",
+                    json!({"project_id":"other","query":"simulated test result"})
+                )
+                .await
+        )
+        .is_empty()
+    );
+    pasted["project_id"] = json!("other");
+    assert_ne!(
+        client.ok("record_context", pasted).await["entry_id"],
+        saved["entry_id"]
+    );
+}
+
+#[tokio::test]
+async fn result_byte_and_item_limits_offer_continuation() {
+    let fixture = Fixture::new();
+    let mut client = Client::start(&fixture.config).await;
+    for ordinal in 0..18 {
+        let request = record(
+            &format!("n-{ordinal}"),
+            &format!("BRIMSTONE {ordinal} {}", "x".repeat(1_350)),
+        );
+        client.ok("record_context", request).await;
+    }
+    let mut request = json!({"project_id":"primary","query":"BRIMSTONE","limit":50});
+    let first = client.ok("search_context", request.clone()).await;
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["limit_reason"], "MAX_BYTES");
+    request["cursor"] = first["next_cursor"].clone();
+    let second = client.ok("search_context", request.clone()).await;
+    assert_eq!(second["truncated"], false);
+    let refs: HashSet<_> = items(&first)
+        .iter()
+        .chain(items(&second))
+        .map(|item| item["reference_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs.len(), 18);
+    let limited = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","query":"BRIMSTONE","limit":1}),
+        )
+        .await;
+    assert_eq!(items(&limited).len(), 1);
+    assert_eq!(limited["limit_reason"], "MAX_ITEMS");
+    client
+        .ok(
+            "record_context",
+            record("later", "BRIMSTONE from a later session"),
+        )
+        .await;
+    client
+        .error("search_context", request, "INVALID_CURSOR")
+        .await;
+}
+
+#[tokio::test]
+async fn competing_processes_preserve_both_writes_and_deduplicate_retries() {
+    let fixture = Fixture::new();
+    let (mut a, mut b) = tokio::join!(
+        Client::start(&fixture.config),
+        Client::start(&fixture.config)
+    );
+    assert_ne!(a.child.id(), b.child.id());
+    let started = a
+        .ok(
+            "record_context",
+            record("initial", "RaceFixture initial test"),
+        )
+        .await;
+    let mut left = record("left", "RaceFixture observed by process A");
+    left["investigation_id"] = started["investigation_id"].clone();
+    let mut right = record("right", "RaceFixture observed by process B");
+    right["investigation_id"] = started["investigation_id"].clone();
+
+    let db = Connection::open(fixture.folder.path().join("data/context.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (left_id, right_id) = tokio::join!(
+        a.request("tools/call", call("record_context", left.clone())),
+        b.request("tools/call", call("record_context", right)),
+    );
+    let (a_written, b_written) = {
+        let writes = async { tokio::join!(a.response(left_id), b.response(right_id)) };
+        tokio::pin!(writes);
+        assert!(
+            timeout(Duration::from_millis(125), &mut writes)
+                .await
+                .is_err(),
+            "writes must contend with the held SQLite lock"
+        );
+        db.execute_batch("COMMIT").unwrap();
+        writes.await
+    };
+    let a_written = content(a_written);
+    let b_written = content(b_written);
+    assert_ne!(a_written["sequence"], b_written["sequence"]);
+    let from_a = a
+        .ok("open_reference", read("primary", &started["reference_id"]))
+        .await;
+    assert_eq!(items(&from_a).len(), 3);
+    assert!(
+        items(&from_a)
+            .iter()
+            .any(|item| item["reference_id"] == b_written["reference_id"])
+    );
+    let from_b = b
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","query":"RaceFixture"}),
+        )
+        .await;
+    assert!(
+        items(&from_b)
+            .iter()
+            .any(|item| item["reference_id"] == a_written["reference_id"])
+    );
+
+    left["idempotency_key"] = json!("both-use-this-key");
+    let (one, two) = tokio::join!(
+        a.ok("record_context", left.clone()),
+        b.ok("record_context", left.clone()),
+    );
+    assert_eq!(one["entry_id"], two["entry_id"]);
+    assert_ne!(one["replayed"], two["replayed"]);
+    left["summary"] = json!("Different content for that key");
+    b.error("record_context", left, "IDEMPOTENCY_CONFLICT")
+        .await;
+
+    println!(
+        "distinct processes {:?} and {:?} committed sequences {} and {}; shared key returned {} twice",
+        a.child.id(),
+        b.child.id(),
+        a_written["sequence"],
+        b_written["sequence"],
+        one["entry_id"]
+    );
+    a.close().await;
+    b.close().await;
+}
+
+#[tokio::test]
+async fn online_backup_includes_wal_and_restores_to_independent_storage() {
+    let fixture = Fixture::new();
+    let mut original = Client::start(&fixture.config).await;
+    let pinned = Connection::open(fixture.folder.path().join("data/context.sqlite3")).unwrap();
+    pinned
+        .execute_batch("BEGIN; SELECT count(*) FROM entries;")
+        .unwrap();
+    let request = json!({"project_id":"primary","idempotency_key":"wal-fixture","kind":"diagnosis",
+        "summary":"WALFixture was captured after the reader started.",
+        "evidence":[{"type":"pasted","purpose":"cause","origin":"synthetic stdout","text":"WALFixture diagnostic"}]
+    });
+    let saved = original.ok("record_context", request).await;
+    assert!(
+        fs::metadata(fixture.folder.path().join("data/context.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
+
+    let backup = fixture.folder.path().join("backup");
+    let restored = fixture.folder.path().join("restored");
+    run(Command::new(binary())
+        .arg("--config")
+        .arg(&fixture.config)
+        .arg("backup")
+        .arg(&backup));
+    run(Command::new(binary())
+        .arg("restore")
+        .arg(&backup)
+        .arg(&restored));
+    assert!(
+        !Command::new(binary())
+            .arg("restore")
+            .arg(&backup)
+            .arg(&restored)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = fixture.folder.path().join("restored.toml");
+    fs::write(
+        &config,
+        "config_version=1\nprojects_dir='catalog/projects'\nstorage_dir='restored'\n",
+    )
+    .unwrap();
+    let mut other = Client::start(&config).await;
+    let hits = other
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","query":"WALFixture"}),
+        )
+        .await;
+    assert_eq!(hits["items"][0]["reference_id"], saved["reference_id"]);
+    let opened = other
+        .ok("open_reference", read("primary", &saved["reference_id"]))
+        .await;
+    assert_eq!(opened["items"][1]["excerpt"], "WALFixture diagnostic");
+    other
+        .ok(
+            "record_context",
+            record("after-restore", "UniqueRestoredFixture observation"),
+        )
+        .await;
+    assert!(
+        items(
+            &original
+                .ok(
+                    "search_context",
+                    json!({"project_id":"primary","query":"UniqueRestoredFixture"})
+                )
+                .await
+        )
+        .is_empty()
+    );
+    pinned.execute_batch("COMMIT").unwrap();
+}
