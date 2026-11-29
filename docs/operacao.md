@@ -153,7 +153,8 @@ Use diretórios novos com pais existentes. A operação SQLite `VACUUM INTO`
 captura um snapshot consistente, incluindo commits presentes no WAL.
 `restore` verifica a identificação, a versão de schema e a integridade básica
 da cópia antes de gravar a base restaurada. Os snapshots contêm memória,
-evidências e índice. Guarde também os TOMLs para reabrir o mesmo catálogo.
+evidências e índice dos projetos. Use o [backup separado de perfis](memoria-pessoal.md#acesso-e-backup)
+para a memória pessoal. Guarde também os TOMLs para reabrir o mesmo catálogo.
 As fontes ficam no filesystem. Caso a localização das fontes mude, corrija
 as raízes e reindexe. O recorte histórico registra a origem capturada.
 [SQLite Online Backup](https://sqlite.org/backup.html)

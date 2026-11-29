@@ -9,6 +9,7 @@ use std::{
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Child,
@@ -58,9 +59,14 @@ async fn serve(config: &Path) -> (Child, String) {
 }
 
 async fn hook(cwd: &Path, client: &str, endpoint: &str, token: &str, input: Value) -> Value {
+    run_hook(cwd, &[client], endpoint, token, input).await
+}
+
+async fn run_hook(cwd: &Path, args: &[&str], endpoint: &str, token: &str, input: Value) -> Value {
     let mut process = tokio::process::Command::new(BIN);
     let mut child = process
-        .args(["hook", client])
+        .arg("hook")
+        .args(args)
         .current_dir(cwd)
         .env("CONTEXT_MCP_URL", endpoint)
         .env("CONTEXT_MCP_TOKEN", token)
@@ -83,6 +89,267 @@ async fn hook(cwd: &Path, client: &str, endpoint: &str, token: &str, input: Valu
         String::from_utf8_lossy(&result.stderr)
     );
     serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn personal_memory_follows_the_profile_without_leaking_into_project_context() {
+    let root = tempfile::tempdir().unwrap();
+    let demo = root.path().join("demo");
+    assert!(
+        Command::new(BIN)
+            .arg("demo")
+            .arg(&demo)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let config = demo.join("catalog.toml");
+    let legacy = format!("ctxmcp_{}", "a".repeat(64));
+    let database = rusqlite::Connection::open(demo.join("storage/https-tokens.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "PRAGMA application_id=0x43544155;
+         PRAGMA user_version=1;
+         CREATE TABLE device_tokens (
+             token_id TEXT PRIMARY KEY, device TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
+             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+             revoked_at TEXT
+         ) STRICT;
+         CREATE UNIQUE INDEX active_device ON device_tokens (device) WHERE revoked_at IS NULL;",
+        )
+        .unwrap();
+    database.execute(
+        "INSERT INTO device_tokens (token_id, device, token_hash) VALUES ('old-id', 'legacy', ?1)",
+        [format!("{:x}", Sha256::digest(legacy.as_bytes()))],
+    ).unwrap();
+    drop(database);
+
+    cli(&config, &["personal", "create", "arthur"]);
+    cli(&config, &["personal", "create", "other", "--empty"]);
+    let notebook = cli(
+        &config,
+        &["token", "create", "notebook", "--profile", "arthur"],
+    );
+    let desktop = cli(
+        &config,
+        &["token", "create", "desktop", "--profile", "arthur"],
+    );
+    let other = cli(&config, &["token", "create", "other", "--profile", "other"]);
+    assert_eq!(notebook["profile_id"], "arthur");
+    let notebook_token = notebook["token"].as_str().unwrap();
+    let desktop_token = desktop["token"].as_str().unwrap();
+    let other_token = other["token"].as_str().unwrap();
+    let (mut server, endpoint) = serve(&config).await;
+
+    let mut set = tokio::process::Command::new(BIN)
+        .args(["personal", "set", "estilo", "preference"])
+        .env("CONTEXT_MCP_URL", &endpoint)
+        .env("CONTEXT_MCP_TOKEN", notebook_token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let private_note = "prefiro exemplos com um cenário observável";
+    set.stdin
+        .take()
+        .unwrap()
+        .write_all(private_note.as_bytes())
+        .await
+        .unwrap();
+    let saved = set.wait_with_output().await.unwrap();
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved.stdout).unwrap()["id"],
+        "estilo"
+    );
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let personal_url = endpoint.replace("/mcp", "/personal-memory");
+    let agent_url = endpoint.replace("/mcp", "/agent-context");
+    for (id, kind, language, project, text) in [
+        (
+            "observacao",
+            "learning",
+            None,
+            None,
+            "aprendizado privado confirmado",
+        ),
+        (
+            "verificar-fixture",
+            "minimum_requirement",
+            Some("rust"),
+            Some("pw-fixture"),
+            "exigência privada da fixture",
+        ),
+    ] {
+        client.post(&personal_url).bearer_auth(desktop_token).json(&json!({
+            "action": "set",
+            "entry": {"id": id, "kind": kind, "language": language, "project_id": project, "text": text}
+        })).send().await.unwrap().error_for_status().unwrap();
+    }
+    let list = json!({"action":"list"});
+    for (token, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(legacy.as_str()), StatusCode::FORBIDDEN),
+    ] {
+        let request = client.post(&personal_url).json(&list);
+        let request = match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        assert_eq!(request.send().await.unwrap().status(), status);
+    }
+    let listing = client
+        .post(&personal_url)
+        .bearer_auth(other_token)
+        .json(&list)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(listing["entries"], json!([]));
+    for url in [&personal_url, &agent_url] {
+        let action = if url == &personal_url { "list" } else { "load" };
+        let response = client
+            .post(url)
+            .bearer_auth(other_token)
+            .json(&json!({"action": action, "profile_id": "arthur"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let previous = client
+        .post(&agent_url)
+        .bearer_auth(&legacy)
+        .json(&json!({"action":"load","project_id":"pw-fixture"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(previous.get("personal").is_none());
+    assert!(!previous["rules"].as_array().unwrap().is_empty());
+
+    let unknown = root.path().join("unknown");
+    fs::create_dir_all(unknown.join(".git")).unwrap();
+    fs::create_dir(unknown.join("src")).unwrap();
+    fs::write(unknown.join("Cargo.toml"), "").unwrap();
+    let loaded = hook(
+        &unknown.join("src"),
+        "codex",
+        &endpoint,
+        desktop_token,
+        codex("UserPromptSubmit", "trabalhar no repositório sem cadastro"),
+    )
+    .await;
+    let text = loaded["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    for expected in [
+        private_note,
+        "aprendizado privado confirmado",
+        "legibilidade",
+        "arquitetura-rust",
+        "verificacao",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+    assert!(!text.contains("arquitetura-typescript"));
+    assert!(!text.contains("exigência privada da fixture"));
+    assert!(text.contains("validacao-da-entrada"));
+
+    let local = workspace(root.path(), "fixture", "pw-fixture");
+    fs::write(
+        local.join(".context-mcp.toml"),
+        "project_id='pw-fixture'\nlanguages=['rust']\n",
+    )
+    .unwrap();
+    let mut start = cursor("sessionStart", "");
+    start["workspace_roots"] = json!([&local]);
+    let started = run_hook(
+        root.path(),
+        &["cursor", "--user"],
+        &endpoint,
+        notebook_token,
+        start,
+    )
+    .await;
+    let text = started["additional_context"].as_str().unwrap();
+    assert!(text.contains(private_note));
+    assert!(text.contains("exigência privada da fixture"));
+    assert!(text.contains("destinatario-obrigatorio"));
+    let generated =
+        fs::read_to_string(local.join(".cursor/rules/context-mcp.generated.mdc")).unwrap();
+    assert!(generated.contains("destinatario-obrigatorio"));
+    assert!(!generated.contains(private_note));
+    assert!(!generated.contains("exigência privada da fixture"));
+
+    let mut start = cursor("sessionStart", "");
+    start["workspace_roots"] = json!([&unknown]);
+    let started = run_hook(
+        root.path(),
+        &["cursor", "--user"],
+        &endpoint,
+        desktop_token,
+        start,
+    )
+    .await;
+    assert!(
+        started["additional_context"]
+            .as_str()
+            .unwrap()
+            .contains(private_note)
+    );
+    assert!(!unknown.join(".cursor").exists());
+
+    let backup = root.path().join("backup");
+    cli(&config, &["backup", backup.to_str().unwrap()]);
+    assert!(!backup.join("personal").exists());
+
+    cli(
+        &config,
+        &["token", "revoke", notebook["token_id"].as_str().unwrap()],
+    );
+    assert_eq!(
+        client
+            .post(&personal_url)
+            .bearer_auth(notebook_token)
+            .json(&list)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let listing = client
+        .post(&personal_url)
+        .bearer_auth(desktop_token)
+        .json(&list)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(listing.to_string().contains(private_note));
+    server.kill().await.unwrap();
 }
 
 fn workspace(parent: &Path, folder: &str, project: &str) -> std::path::PathBuf {

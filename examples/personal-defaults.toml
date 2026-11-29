@@ -1,0 +1,50 @@
+[[entries]]
+id = "legibilidade"
+kind = "readability"
+text = "Use nomes que expressem intenção, mantenha o fluxo de controle simples e deixe dados e efeitos visíveis. Comente a razão de decisões que o código não explica."
+
+[[entries]]
+id = "verificacao"
+kind = "minimum_requirement"
+text = "Para alterações, execute o formatador, a análise estática ou checagem de tipos e os testes relevantes com os comandos do projeto. Acrescente um teste quando a regressão recriada não estiver coberta. Informe verificações que ficaram pendentes."
+
+[[entries]]
+id = "configuracao-e-dados"
+kind = "minimum_requirement"
+text = "Documente mudanças de configuração e de execução. Mantenha segredos fora do repositório e cubra migrações de dados com verificação de compatibilidade quando aplicável."
+
+[[entries]]
+id = "arquitetura-rust"
+kind = "architecture"
+language = "rust"
+text = "Separe entradas CLI e HTTP do domínio e da persistência. Use tipos para invariantes, Result para falhas recuperáveis e tarefas bloqueantes limitadas para SQLite ou filesystem em servidores assíncronos."
+
+[[entries]]
+id = "arquitetura-typescript"
+kind = "architecture"
+language = "typescript"
+text = "Organize o código por funcionalidade. Mantenha a interface e o acesso a dados separados e valide dados externos na fronteira. Em Angular, mantenha os componentes focados na interface e siga as convenções do projeto para estado e serviços."
+
+[[entries]]
+id = "arquitetura-java"
+kind = "architecture"
+language = "java"
+text = "Organize por funcionalidade. Trate transporte e persistência como fronteiras e deixe regras de negócio e transações em serviços ou casos de uso coerentes com o framework do projeto."
+
+[[entries]]
+id = "arquitetura-python"
+kind = "architecture"
+language = "python"
+text = "Separe comandos e endpoints da lógica de domínio. Prefira módulos coesos e aplique validação e tipos nas fronteiras. Isole integrações externas para que o comportamento seja exercitado com dados sintéticos."
+
+[[entries]]
+id = "arquitetura-go"
+kind = "architecture"
+language = "go"
+text = "Organize pacotes por responsabilidade. Valide entradas nos handlers, propague context.Context em operações de I/O e introduza interfaces onde os consumidores precisarem delas."
+
+[[entries]]
+id = "arquitetura-powershell"
+kind = "architecture"
+language = "powershell"
+text = "Trate parâmetros e validação na entrada, extraia operações coesas para funções ou módulos e mantenha objetos no pipeline. Use ShouldProcess para operações destrutivas e Pester para fluxos testáveis."

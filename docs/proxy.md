@@ -2,7 +2,7 @@
 
 Use `serve-http` atrás do proxy que apresenta o certificado do Certbot.
 O processo aceita apenas endereços de loopback e exige o token do
-dispositivo nos endpoints `/mcp` e `/agent-context`. O mesmo catálogo
+dispositivo nos endpoints `/mcp`, `/agent-context` e `/personal-memory`. O mesmo catálogo
 continua disponível com `context-mcp serve` por stdio.
 
 ```sh
@@ -12,11 +12,11 @@ context-mcp --config /srv/context-mcp/catalog.toml serve-http \
 ```
 
 No bloco HTTPS do Nginx que usa a configuração do Certbot, encaminhe os
-dois caminhos para o processo local. Preserve a autoridade e o cabeçalho
+caminhos para o processo local. Preserve a autoridade e o cabeçalho
 de autenticação do cliente. [Nginx proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ```nginx
-location ~ ^/(mcp|agent-context)$ {
+location ~ ^/(mcp|agent-context|personal-memory)$ {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -28,6 +28,8 @@ location ~ ^/(mcp|agent-context)$ {
 O comando `token create` imprime o segredo na emissão. Use
 `token list` e `token revoke <token_id>` com o mesmo catálogo para
 administrar os computadores. A revogação passa a valer na próxima requisição.
+Use `token create <dispositivo> --profile <perfil>` para ativar a
+[memória pessoal](memoria-pessoal.md) naquele computador.
 
 ## Clientes
 

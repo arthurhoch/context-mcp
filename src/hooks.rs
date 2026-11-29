@@ -2,11 +2,9 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use clap::Args;
-use reqwest::{StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,12 +12,12 @@ use crate::{
     config::{Catalog, read_toml},
     coordination::{self, Action, AgentContext, Client, Lease, Request},
     error::{Error, Result},
+    personal,
     policy::digest,
-    tokens::hash_if_valid,
+    remote,
 };
 
 const MAX_HOOK_INPUT: usize = 1024 * 1024;
-const MAX_CONTEXT_RESPONSE: usize = 24 * 1024;
 const CURSOR_RULE_HEADER: &str =
     "---\nalwaysApply: true\n---\n<!-- Arquivo gerado pelo context-mcp. -->\n";
 
@@ -28,6 +26,12 @@ pub struct Options {
     /// Client event format.
     #[arg(value_enum)]
     client: Client,
+    /// Use the workspace roots supplied by a user-level Cursor hook.
+    #[arg(long)]
+    user: bool,
+    /// Select a local personal profile. Requires --config.
+    #[arg(long)]
+    profile: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -37,12 +41,16 @@ struct HookInput {
     conversation_id: Option<String>,
     turn_id: Option<String>,
     prompt: Option<String>,
+    cwd: Option<PathBuf>,
+    #[serde(default)]
+    workspace_roots: Vec<PathBuf>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectBinding {
-    project_id: String,
+    project_id: Option<String>,
+    languages: Option<Vec<String>>,
 }
 
 enum Event {
@@ -52,6 +60,11 @@ enum Event {
 }
 
 pub async fn run(config: Option<&Path>, options: Options) -> Result<Value> {
+    if options.profile.is_some() && config.is_none() {
+        return Err(Error::invalid(
+            "Use --config with --profile for a local hook.",
+        ));
+    }
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
@@ -71,12 +84,12 @@ pub async fn run(config: Option<&Path>, options: Options) -> Result<Value> {
         (Client::Codex, "Stop") | (Client::Cursor, "stop" | "sessionEnd") => Event::Finish,
         _ => return Err(Error::invalid("Unsupported hook event for this client.")),
     };
-    match sync(config, client, &event, input).await {
+    match sync(config, &options, &event, input).await {
         Ok(value) => Ok(value),
         Err(error) => match event {
             Event::Submit => Ok(block(client, format!("context-mcp: {}", error.message))),
             Event::Start => Ok(
-                json!({"additional_context": "context-mcp indisponível. A consulta será repetida antes do envio do prompt."}),
+                json!({"additional_context": "context-mcp indisponível. Abra outra conversa para carregar a memória pessoal."}),
             ),
             Event::Finish => Err(error),
         },
@@ -85,12 +98,34 @@ pub async fn run(config: Option<&Path>, options: Options) -> Result<Value> {
 
 async fn sync(
     config: Option<&Path>,
-    client: Client,
+    options: &Options,
     event: &Event,
     input: HookInput,
 ) -> Result<Value> {
-    let (workspace, binding) = project_binding(&std::env::current_dir()?)?;
-    let owner = if matches!(event, Event::Start) {
+    let client = options.client;
+    let workspace = match (client, options.user) {
+        (Client::Cursor, true) => match input.workspace_roots.as_slice() {
+            [root] if root.is_absolute() && root.is_dir() => Some(root.clone()),
+            _ => None,
+        },
+        (Client::Codex, _) => Some(input.cwd.clone().unwrap_or(std::env::current_dir()?)),
+        (Client::Cursor, false) => Some(std::env::current_dir()?),
+    };
+    let (workspace, binding) = match workspace {
+        Some(path) => {
+            let (workspace, binding) = project_binding(&path)?;
+            (Some(workspace), binding)
+        }
+        None => (None, ProjectBinding::default()),
+    };
+    if binding.project_id.is_none() {
+        match (client, event) {
+            (_, Event::Finish) => return Ok(json!({})),
+            (Client::Cursor, Event::Submit) => return Ok(json!({"continue":true})),
+            _ => {}
+        }
+    }
+    let owner = if binding.project_id.is_none() || matches!(event, Event::Start) {
         None
     } else {
         let session = match client {
@@ -108,7 +143,7 @@ async fn sync(
         ))
     };
     let action = match (event, &owner) {
-        (Event::Start, _) => Action::Load,
+        (_, None) => Action::Load {},
         (Event::Submit, Some(owner)) => {
             let prompt = input
                 .prompt
@@ -123,13 +158,22 @@ async fn sync(
         (Event::Finish, Some(owner)) => Action::Release {
             owner: owner.clone(),
         },
-        _ => return Err(Error::invalid("The hook must supply a session ID.")),
+        (Event::Start, Some(_)) => Action::Load {},
     };
     let request = Request {
         project_id: binding.project_id,
+        languages: binding
+            .languages
+            .unwrap_or_else(|| workspace.as_deref().map_or_else(Vec::new, detect_languages)),
         action,
     };
-    let context = fetch(config, &request).await?;
+    let context = match fetch(config, options.profile.as_deref(), &request).await {
+        Ok(context) => context,
+        Err(error) if request.project_id.is_none() && matches!(event, Event::Submit) => {
+            return Ok(json!({"systemMessage":format!("context-mcp: {}", error.message)}));
+        }
+        Err(error) => return Err(error),
+    };
     match context.lease {
         Lease::Busy {
             client: owner,
@@ -139,13 +183,14 @@ async fn sync(
                 client,
                 format!(
                     "context-mcp: {owner} já reservou esta tarefa em {}. Retome quando terminar ou após {} s.",
-                    context.project_id,
+                    context.project_id.as_deref().unwrap_or("context-mcp"),
                     retry_after_seconds.max(1)
                 ),
             ));
         }
         Lease::Released if matches!(event, Event::Finish) => return Ok(json!({})),
         Lease::Ready if matches!(event, Event::Start) => {}
+        Lease::Ready if matches!(event, Event::Submit) && request.project_id.is_none() => {}
         Lease::Claimed if matches!(event, Event::Submit) => {}
         _ => {
             return Err(Error::new(
@@ -154,18 +199,24 @@ async fn sync(
             ));
         }
     }
-    let rules = render(&context);
+    let mut rules = render_rules(&context);
     if matches!(client, Client::Cursor)
-        && let Err(error) = write_cursor_rule(&workspace, &rules)
+        && request.project_id.is_some()
+        && let Some(workspace) = &workspace
+        && let Err(error) = write_cursor_rule(workspace, &rules)
     {
         if let Some(owner) = owner {
             let request = Request {
                 project_id: request.project_id,
+                languages: Vec::new(),
                 action: Action::Release { owner },
             };
-            let _ = fetch(config, &request).await;
+            let _ = fetch(config, options.profile.as_deref(), &request).await;
         }
         return Err(error);
+    }
+    if let Some(personal) = context.personal {
+        rules.push_str(&personal.render());
     }
     Ok(match client {
         Client::Codex => json!({"hookSpecificOutput":{
@@ -182,7 +233,12 @@ fn project_binding(start: &Path) -> Result<(PathBuf, ProjectBinding)> {
         match fs::symlink_metadata(&file) {
             Ok(metadata) if metadata.is_file() => {
                 let binding: ProjectBinding = read_toml(&file)?;
-                crate::config::valid_id(&binding.project_id)?;
+                if let Some(project_id) = &binding.project_id {
+                    crate::config::valid_id(project_id)?;
+                }
+                if let Some(languages) = &binding.languages {
+                    personal::validate_languages(languages)?;
+                }
                 return Ok((ancestor.to_path_buf(), binding));
             }
             Ok(_) => {
@@ -194,99 +250,80 @@ fn project_binding(start: &Path) -> Result<(PathBuf, ProjectBinding)> {
             Err(error) => return Err(error.into()),
         }
         if ancestor.join(".git").exists() {
-            break;
+            return Ok((ancestor.to_path_buf(), ProjectBinding::default()));
         }
     }
-    Err(Error::invalid(
-        "Place a .context-mcp.toml with project_id at the workspace root.",
-    ))
+    Ok((start.to_path_buf(), ProjectBinding::default()))
 }
 
-async fn fetch(config: Option<&Path>, request: &Request) -> Result<AgentContext> {
-    if let Some(file) = config {
-        return coordination::resolve(&Catalog::load(file)?, request.clone());
+fn detect_languages(workspace: &Path) -> Vec<String> {
+    const MANIFESTS: &[(&str, &[&str])] = &[
+        ("rust", &["Cargo.toml"]),
+        (
+            "typescript",
+            &["tsconfig.json", "angular.json", "deno.json", "deno.jsonc"],
+        ),
+        ("java", &["pom.xml", "build.gradle"]),
+        ("kotlin", &["build.gradle.kts"]),
+        (
+            "python",
+            &["pyproject.toml", "requirements.txt", "setup.py"],
+        ),
+        ("go", &["go.mod", "go.work"]),
+        ("ruby", &["Gemfile"]),
+        ("php", &["composer.json"]),
+        ("dart", &["pubspec.yaml"]),
+        ("elixir", &["mix.exs"]),
+        ("swift", &["Package.swift"]),
+        ("zig", &["build.zig"]),
+    ];
+    let mut languages: Vec<_> = MANIFESTS
+        .iter()
+        .filter(|(_, manifests)| manifests.iter().any(|file| workspace.join(file).is_file()))
+        .map(|(language, _)| (*language).to_owned())
+        .collect();
+    if workspace.join("package.json").is_file()
+        && !languages.iter().any(|language| language == "typescript")
+    {
+        languages.push("javascript".to_owned());
     }
-    let url = std::env::var("CONTEXT_MCP_URL")
-        .map_err(|_| Error::invalid("Set CONTEXT_MCP_URL for the hook process."))?;
-    let token = std::env::var("CONTEXT_MCP_TOKEN")
-        .map_err(|_| Error::invalid("Set CONTEXT_MCP_TOKEN for the hook process."))?;
-    if hash_if_valid(&token).is_none() {
-        return Err(Error::invalid(
-            "CONTEXT_MCP_TOKEN must contain an issued device token.",
-        ));
-    }
-    let url = context_url(&url)?;
-    let unavailable = || {
-        Error::new(
-            "CONTEXT_UNAVAILABLE",
-            "Unable to load the project context. Verify the endpoint and catalog.",
-        )
-    };
-    let builder = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(4));
-    let client = if url.scheme() == "http" {
-        builder.no_proxy()
-    } else {
-        builder
-    }
-    .build()
-    .map_err(|_| unavailable())?;
-    let mut response = client
-        .post(url)
-        .bearer_auth(token)
-        .json(request)
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
-    if response.status() == StatusCode::UNAUTHORIZED {
-        return Err(Error::new(
-            "CONTEXT_UNAUTHORIZED",
-            "The device token is missing, invalid or revoked.",
-        ));
-    }
-    if response.status() != StatusCode::OK {
-        return Err(unavailable());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if chunk.len() > MAX_CONTEXT_RESPONSE - bytes.len() {
-            return Err(unavailable());
+    for file in fs::read_dir(workspace)
+        .into_iter()
+        .flatten()
+        .take(256)
+        .flatten()
+    {
+        let path = file.path();
+        let language = match path.extension().and_then(|extension| extension.to_str()) {
+            Some("csproj" | "sln" | "slnx") => "csharp",
+            Some("ps1" | "psm1" | "psd1") => "powershell",
+            _ => continue,
+        };
+        if file.file_type().is_ok_and(|kind| kind.is_file())
+            && !languages.iter().any(|existing| existing == language)
+        {
+            languages.push(language.to_owned());
         }
-        bytes.extend_from_slice(&chunk);
     }
-    let context: AgentContext = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    languages
+}
+
+async fn fetch(
+    config: Option<&Path>,
+    profile: Option<&str>,
+    request: &Request,
+) -> Result<AgentContext> {
+    let context: AgentContext = match config {
+        Some(file) => coordination::resolve(&Catalog::load(file)?, request.clone(), profile)?,
+        None => remote::post("agent-context", request).await?,
+    };
     if context.project_id != request.project_id {
-        return Err(unavailable());
+        return Err(Error::new(
+            "CONTEXT_RESPONSE_INVALID",
+            "The server returned an unexpected project.",
+        ));
     }
     Ok(context)
-}
-
-fn context_url(value: &str) -> Result<Url> {
-    let invalid = || {
-        Error::invalid(
-            "CONTEXT_MCP_URL must be an HTTPS URL ending in /mcp, or an HTTP loopback URL for local use.",
-        )
-    };
-    let url = Url::parse(value).map_err(|_| invalid())?;
-    let loopback = url.host_str().is_some_and(|host| {
-        host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    });
-    if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
-        || !url.path().ends_with("/mcp")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(invalid());
-    }
-    url.join("agent-context").map_err(|_| invalid())
 }
 
 fn task_key(prompt: &str) -> Result<String> {
@@ -318,10 +355,10 @@ fn task_key(prompt: &str) -> Result<String> {
     Ok(digest(format!("prompt:{normalized}").as_bytes()))
 }
 
-fn render(context: &AgentContext) -> String {
+fn render_rules(context: &AgentContext) -> String {
+    let project = context.project_id.as_deref().unwrap_or("o catálogo");
     let mut text = format!(
-        "Context MCP · regras de negócio publicadas para {}\nUse o ID e a versão da regra ao citar a decisão. Se houver conflito, sinalize antes de alterar o comportamento.\n",
-        context.project_id
+        "Context MCP · regras de negócio publicadas para {project}\nUse o ID e a versão da regra ao citar a decisão. Se houver conflito, sinalize antes de alterar o comportamento.\n"
     );
     if context.rules.is_empty() {
         text.push_str("Nenhuma regra de negócio publicada para este projeto.\n");

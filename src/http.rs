@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
@@ -29,8 +29,9 @@ use crate::{
     coordination::{self, AgentContext},
     error::{Error, Result},
     mcp::ContextMcp,
+    personal,
     storage::Storage,
-    tokens::{Tokens, hash_if_valid},
+    tokens::{Principal, Tokens, hash_if_valid},
 };
 
 const MAX_BODY_BYTES: usize = 128 * 1024;
@@ -71,6 +72,31 @@ struct Auth {
 struct AgentState {
     catalog: Arc<Catalog>,
     slots: Arc<Semaphore>,
+}
+
+impl AgentState {
+    async fn run<T: Send + 'static>(
+        self: Arc<Self>,
+        operation: impl FnOnce(&Catalog) -> Result<T> + Send + 'static,
+    ) -> std::result::Result<Json<T>, StatusCode> {
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(&self.catalog)
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map(Json)
+        .map_err(|error| match error.code {
+            "PROJECT_NOT_FOUND" | "PROFILE_NOT_FOUND" => StatusCode::NOT_FOUND,
+            "INVALID_ARGUMENT" | "CONTENT_FILTERED" => StatusCode::BAD_REQUEST,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        })
+    }
 }
 
 pub async fn serve_tls(catalog: Catalog, options: Options) -> Result<()> {
@@ -162,6 +188,10 @@ fn router(catalog: Catalog, hosts: Vec<String>) -> Result<Router> {
             "/agent-context",
             post(agent_context).layer(DefaultBodyLimit::max(4096)),
         )
+        .route(
+            "/personal-memory",
+            post(personal_memory).layer(DefaultBodyLimit::max(12 * 1024)),
+        )
         .with_state(agent)
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(auth, authenticate)))
@@ -169,29 +199,28 @@ fn router(catalog: Catalog, hosts: Vec<String>) -> Result<Router> {
 
 async fn agent_context(
     State(state): State<Arc<AgentState>>,
+    Extension(principal): Extension<Principal>,
     input: std::result::Result<
         Json<coordination::Request>,
         axum::extract::rejection::JsonRejection,
     >,
 ) -> std::result::Result<Json<AgentContext>, StatusCode> {
     let Json(input) = input.map_err(|error| error.status())?;
-    let permit = state
-        .slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        coordination::resolve(&state.catalog, input)
-    })
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .map(Json)
-    .map_err(|error| match error.code {
-        "PROJECT_NOT_FOUND" => StatusCode::NOT_FOUND,
-        "INVALID_ARGUMENT" => StatusCode::BAD_REQUEST,
-        _ => StatusCode::SERVICE_UNAVAILABLE,
-    })
+    state
+        .run(move |catalog| coordination::resolve(catalog, input, principal.profile_id.as_deref()))
+        .await
+}
+
+async fn personal_memory(
+    State(state): State<Arc<AgentState>>,
+    Extension(principal): Extension<Principal>,
+    input: std::result::Result<Json<personal::Request>, axum::extract::rejection::JsonRejection>,
+) -> std::result::Result<Json<personal::Reply>, StatusCode> {
+    let Json(input) = input.map_err(|error| error.status())?;
+    let profile = principal.profile_id.ok_or(StatusCode::FORBIDDEN)?;
+    state
+        .run(move |catalog| personal::execute(catalog, &profile, input))
+        .await
 }
 
 async fn authenticate(State(auth): State<Arc<Auth>>, mut request: Request, next: Next) -> Response {
@@ -203,7 +232,7 @@ async fn authenticate(State(auth): State<Arc<Auth>>, mut request: Request, next:
         return unauthorized();
     };
     request.headers_mut().remove(AUTHORIZATION);
-    if request.uri().path() == "/agent-context" && !allowed_host(&request, &auth.hosts) {
+    if request.uri().path() != "/mcp" && !allowed_host(&request, &auth.hosts) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = auth.slots.clone().try_acquire_owned() else {
@@ -211,14 +240,15 @@ async fn authenticate(State(auth): State<Arc<Auth>>, mut request: Request, next:
     };
     let verified = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        auth.tokens.is_active(&hash)
+        auth.tokens.principal(&hash)
     })
     .await;
-    match verified {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return unauthorized(),
+    let principal = match verified {
+        Ok(Ok(Some(principal))) => principal,
+        Ok(Ok(None)) => return unauthorized(),
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+    };
+    request.extensions_mut().insert(principal);
 
     let mut response = timeout(REQUEST_TIMEOUT, next.run(request))
         .await

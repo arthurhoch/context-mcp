@@ -10,7 +10,9 @@ Para compartilhar a memória entre computadores, rode o binário na VPS
 continua disponível.
 
 Para carregar regras de negócio e coordenar tarefas entre Codex e Cursor,
-use os [hooks por projeto](docs/agentes.md).
+use os [hooks de projeto](docs/agentes.md). Para levar preferências,
+aprendizados e padrões de engenharia para qualquer repositório, configure
+a [memória pessoal privada e os hooks de usuário](docs/memoria-pessoal.md).
 
 ## Demo em macOS ou Linux
 

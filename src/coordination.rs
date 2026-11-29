@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::Catalog,
     error::{Error, Result},
+    personal,
     rules::{self, Rule},
     storage::{open_database, private_dir},
 };
@@ -30,7 +31,9 @@ impl Client {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Request {
-    pub project_id: String,
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
     #[serde(flatten)]
     pub action: Action,
 }
@@ -38,7 +41,7 @@ pub struct Request {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Load,
+    Load {},
     Claim {
         client: Client,
         owner: String,
@@ -51,9 +54,11 @@ pub enum Action {
 
 #[derive(Deserialize, Serialize)]
 pub struct AgentContext {
-    pub project_id: String,
+    pub project_id: Option<String>,
     pub rules: Vec<Rule>,
     pub lease: Lease,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal: Option<personal::Context>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,10 +73,31 @@ pub enum Lease {
     Released,
 }
 
-pub fn resolve(catalog: &Catalog, request: Request) -> Result<AgentContext> {
-    let project = catalog.project(&request.project_id)?;
+pub fn resolve(catalog: &Catalog, request: Request, profile: Option<&str>) -> Result<AgentContext> {
+    let project = request
+        .project_id
+        .as_deref()
+        .map(|id| catalog.project(id))
+        .transpose()?;
+    personal::validate_languages(&request.languages)?;
+    let personal = match (profile, &request.action) {
+        (
+            Some(profile),
+            Action::Load {}
+            | Action::Claim {
+                client: Client::Codex,
+                ..
+            },
+        ) => Some(personal::context(
+            &catalog.storage,
+            profile,
+            request.project_id.as_deref(),
+            &request.languages,
+        )?),
+        _ => None,
+    };
     let lease = match request.action {
-        Action::Load => Lease::Ready,
+        Action::Load {} => Lease::Ready,
         Action::Claim {
             client,
             owner,
@@ -79,26 +105,33 @@ pub fn resolve(catalog: &Catalog, request: Request) -> Result<AgentContext> {
         } => {
             validate_key(&owner)?;
             validate_key(&task)?;
-            claim(&catalog.storage, &project.id, client, &owner, &task)?
+            match project {
+                Some(project) => claim(&catalog.storage, &project.id, client, &owner, &task)?,
+                None => Lease::Ready,
+            }
         }
         Action::Release { owner } => {
             validate_key(&owner)?;
-            connect(&catalog.storage)?.execute(
-                "DELETE FROM agent_leases WHERE project_id=?1 AND owner=?2",
-                params![project.id, owner],
-            )?;
+            if let Some(project) = project {
+                connect(&catalog.storage)?.execute(
+                    "DELETE FROM agent_leases WHERE project_id=?1 AND owner=?2",
+                    params![project.id, owner],
+                )?;
+            }
             Lease::Released
         }
     };
-    let rules = if matches!(lease, Lease::Released | Lease::Busy { .. }) {
-        Vec::new()
-    } else {
+    let load = matches!(lease, Lease::Ready | Lease::Claimed);
+    let rules = if load {
         rules::effective(catalog, project)
+    } else {
+        Vec::new()
     };
     Ok(AgentContext {
         project_id: request.project_id,
         rules,
         lease,
+        personal: if load { personal } else { None },
     })
 }
 

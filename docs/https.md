@@ -80,6 +80,8 @@ requisição, inclusive em uma conexão já aberta. Uma chamada autorizada que
 já estava em andamento pode terminar. Quem possui um token ativo tem acesso
 às quatro ferramentas e pode operar sobre os projetos do catálogo. O nome do
 dispositivo identifica o token para administração.
+Vincule o token a um perfil com `token create <dispositivo> --profile <perfil>`
+para acessar a [memória pessoal](memoria-pessoal.md).
 
 `storage_dir/https-tokens.sqlite3` guarda hashes SHA-256 e o histórico de
 revogação. Mantenha esse diretório privado. O `backup` da memória captura

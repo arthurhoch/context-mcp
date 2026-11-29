@@ -37,6 +37,9 @@ para comportamento do agente e uso das evidências.
 
 ## Instalar os hooks em cada repositório
 
+Para usar o mesmo perfil de memória pessoal e os hooks em todos os
+repositórios, siga a [instalação por usuário](memoria-pessoal.md).
+
 Copie o [modelo de projeto](../examples/agent-project), mesclando os hooks
 e instruções com os arquivos existentes. Troque o `project_id` de
 `.context-mcp.toml` pelo ID cadastrado para o repositório. Deixe
@@ -83,6 +86,7 @@ digital do prompt ou ticket. O texto do prompt fica no cliente. As reservas
 ficam separadas do backup da memória.
 
 O hook e as ferramentas usam o mesmo token revogável. O endpoint de
-coordenação é `POST /agent-context`. O proxy deve encaminhar esse caminho
-e `/mcp`. O comando local `hook` aceita o evento JSON do cliente pela entrada
-padrão e escreve a resposta JSON na saída padrão.
+coordenação é `POST /agent-context`. Use as [rotas do proxy](proxy.md)
+para encaminhar a coordenação e a memória pessoal. O comando local `hook`
+aceita o evento JSON do cliente pela entrada padrão e escreve a resposta
+JSON na saída padrão.
