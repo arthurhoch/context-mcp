@@ -15,7 +15,7 @@ use crate::{
 };
 
 const APPLICATION_ID: i64 = 0x4354_4155;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const TOKEN_PREFIX: &str = "ctxmcp_";
 const TOKEN_BYTES: usize = 32;
 
@@ -29,6 +29,12 @@ pub struct TokenInfo {
     device: String,
     created_at: String,
     revoked_at: Option<String>,
+    profile_id: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Principal {
+    pub profile_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -61,11 +67,16 @@ impl Tokens {
                        device TEXT NOT NULL,
                        token_hash TEXT UNIQUE NOT NULL,
                        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-                       revoked_at TEXT
+                       revoked_at TEXT,
+                       profile_id TEXT
                      ) STRICT;
                      CREATE UNIQUE INDEX active_device ON device_tokens (device) WHERE revoked_at IS NULL;",
                 )?;
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            (APPLICATION_ID, 1) => {
+                tx.execute("ALTER TABLE device_tokens ADD COLUMN profile_id TEXT", [])?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             (APPLICATION_ID, SCHEMA_VERSION) => {}
@@ -80,7 +91,7 @@ impl Tokens {
         Ok(Self { path })
     }
 
-    pub fn create(&self, device: &str) -> Result<IssuedToken> {
+    pub fn create(&self, device: &str, profile: Option<&str>) -> Result<IssuedToken> {
         if device.is_empty()
             || device.len() > 48
             || !device.bytes().all(|byte| {
@@ -103,11 +114,16 @@ impl Tokens {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let info = tx
             .query_row(
-                "INSERT INTO device_tokens (token_id, device, token_hash)
-             VALUES (?1, ?2, ?3)
+                "INSERT INTO device_tokens (token_id, device, token_hash, profile_id)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(device) WHERE revoked_at IS NULL DO NOTHING
-             RETURNING token_id, device, created_at, revoked_at",
-                params![Uuid::new_v4().to_string(), device, digest(token.as_bytes())],
+             RETURNING token_id, device, created_at, revoked_at, profile_id",
+                params![
+                    Uuid::new_v4().to_string(),
+                    device,
+                    digest(token.as_bytes()),
+                    profile
+                ],
                 token_info,
             )
             .optional()?
@@ -124,7 +140,7 @@ impl Tokens {
     pub fn list(&self) -> Result<Vec<TokenInfo>> {
         let conn = open_database(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut query = conn.prepare(
-            "SELECT token_id, device, created_at, revoked_at
+            "SELECT token_id, device, created_at, revoked_at, profile_id
              FROM device_tokens ORDER BY device, created_at, token_id",
         )?;
         let tokens = query
@@ -138,20 +154,26 @@ impl Tokens {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let info = tx.query_row(
             "UPDATE device_tokens SET revoked_at=coalesce(revoked_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-             WHERE token_id=?1 RETURNING token_id, device, created_at, revoked_at",
+             WHERE token_id=?1 RETURNING token_id, device, created_at, revoked_at, profile_id",
             [id.to_string()], token_info,
         ).optional()?.ok_or_else(|| Error::new("TOKEN_NOT_FOUND", "No device token has that ID."))?;
         tx.commit()?;
         Ok(info)
     }
 
-    pub fn is_active(&self, token_hash: &str) -> Result<bool> {
+    pub fn principal(&self, token_hash: &str) -> Result<Option<Principal>> {
         let conn = open_database(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM device_tokens WHERE token_hash=?1 AND revoked_at IS NULL)",
-            [token_hash],
-            |row| row.get(0),
-        )?)
+        Ok(conn
+            .query_row(
+                "SELECT profile_id FROM device_tokens WHERE token_hash=?1 AND revoked_at IS NULL",
+                [token_hash],
+                |row| {
+                    Ok(Principal {
+                        profile_id: row.get(0)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 }
 
@@ -169,5 +191,6 @@ fn token_info(row: &Row<'_>) -> rusqlite::Result<TokenInfo> {
         device: row.get(1)?,
         created_at: row.get(2)?,
         revoked_at: row.get(3)?,
+        profile_id: row.get(4)?,
     })
 }

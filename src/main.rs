@@ -10,7 +10,9 @@ mod mcp;
 mod memory;
 mod model;
 mod page;
+mod personal;
 mod policy;
+mod remote;
 mod rules;
 mod search;
 mod source;
@@ -57,6 +59,8 @@ enum Command {
     ServeHttp(http::LocalOptions),
     /// Load business rules and coordinate a Codex or Cursor hook event.
     Hook(hooks::Options),
+    /// Manage preferences, learnings and engineering defaults in private memory.
+    Personal(personal::Options),
     /// Manage the HTTPS tokens in the catalog's storage directory.
     Token {
         #[command(subcommand)]
@@ -90,7 +94,12 @@ enum Command {
 #[derive(Subcommand)]
 enum TokenCommand {
     /// Issue one token to a device and print its secret once.
-    Create { device: String },
+    Create {
+        device: String,
+        /// Link this device to an existing private profile.
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// List device token IDs and status.
     List,
     /// Revoke a token by its ID.
@@ -113,6 +122,7 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Demo { destination } => print_json(&demo::create(&destination)?),
         Command::Hook(options) => print_json(&hooks::run(config, options).await?),
+        Command::Personal(options) => print_json(&personal::run(config, options).await?),
         Command::Restore {
             backup,
             destination,
@@ -145,7 +155,12 @@ async fn run(cli: Cli) -> Result<()> {
                 Command::Token { action } => {
                     let tokens = Tokens::open(&catalog.storage)?;
                     match action {
-                        TokenCommand::Create { device } => print_json(&tokens.create(&device)?),
+                        TokenCommand::Create { device, profile } => {
+                            if let Some(profile) = &profile {
+                                personal::require_profile(&catalog.storage, profile)?;
+                            }
+                            print_json(&tokens.create(&device, profile.as_deref())?)
+                        }
                         TokenCommand::List => print_json(&tokens.list()?),
                         TokenCommand::Revoke { token_id } => print_json(&tokens.revoke(token_id)?),
                     }

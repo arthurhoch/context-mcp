@@ -100,7 +100,7 @@ impl Rule {
     }
 }
 
-pub fn effective(catalog: &Catalog, project: &Project) -> Vec<Rule> {
+pub fn effective(catalog: &Catalog, project: Option<&Project>) -> Vec<Rule> {
     catalog
         .global_rules
         .iter()
@@ -113,8 +113,8 @@ pub fn effective(catalog: &Catalog, project: &Project) -> Vec<Rule> {
         )
         .chain(
             project
-                .business_rules
-                .iter()
+                .into_iter()
+                .flat_map(|project| &project.business_rules)
                 .filter(|rule| rule.scope == RuleScope::Project),
         )
         .cloned()
