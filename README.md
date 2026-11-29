@@ -4,6 +4,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/arthurhoch/context-mcp)](https://github.com/arthurhoch/context-mcp/releases/latest)
 [![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main&event=push)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
+[![License](https://img.shields.io/github/license/arthurhoch/context-mcp)](LICENSE)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-context--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/arthurhoch-context-mcp-jdvfxv?v=5db06a82aa8317971885dca1e97e6ad3)](https://m8ven.ai/mcp/arthurhoch-context-mcp-jdvfxv?s=readme)
