@@ -6,7 +6,7 @@
 [![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main&event=push)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-context--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/arthurhoch/context-mcp)](https://m8ven.ai/mcp/arthurhoch/context-mcp?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/arthurhoch-context-mcp-jdvfxv?v=5db06a82aa8317971885dca1e97e6ad3)](https://m8ven.ai/mcp/arthurhoch-context-mcp-jdvfxv?s=readme)
 
 Context MCP is a Rust server that gives coding agents searchable project memory.
 Find an earlier investigation by error, symptom, or filename, open the evidence,
