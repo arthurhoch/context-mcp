@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.arthurhoch/context-mcp",
   "title": "Context MCP",
-  "description": "Searchable project memory, evidence and investigation timelines.",
+  "description": "Searchable project memory, investigation evidence, and private preferences for coding agents.",
   "repository": {
     "url": "https://github.com/arthurhoch/context-mcp",
     "source": "github"

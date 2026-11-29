@@ -1,27 +1,64 @@
-# context-mcp
+# Context MCP
 
-Servidor MCP em Rust para recuperar investigações entre chats. Busque
-pelo erro, sintoma ou nome de arquivo, abra a evidência e continue a partir
-do último resultado confirmado. Codex e Cursor podem abrir processos próprios
-sobre o mesmo catálogo e a mesma base SQLite em disco local.
+<!-- mcp-name: io.github.arthurhoch/context-mcp -->
 
-Para compartilhar a memória entre computadores, rode o binário na VPS
-[atrás do proxy com certificado do Certbot](docs/proxy.md). O modo stdio
-continua disponível.
+[![Latest release](https://img.shields.io/github/v/release/arthurhoch/context-mcp)](https://github.com/arthurhoch/context-mcp/releases/latest)
+[![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main&event=push)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-context--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
 
-Para carregar regras de negócio e coordenar tarefas entre Codex e Cursor,
-use os [hooks de projeto](docs/agentes.md). Para levar preferências,
-aprendizados e padrões de engenharia para qualquer repositório, configure
-a [memória pessoal privada e os hooks de usuário](docs/memoria-pessoal.md).
+Context MCP is a Rust server that gives coding agents searchable project memory.
+Find an earlier investigation by error, symptom, or filename, open the evidence,
+and resume from the last verified result. Keep private preferences and engineering
+standards in a personal profile that follows you between computers.
 
-## Demo em macOS ou Linux
+- Search project files, shared knowledge, and explicitly related projects.
+- Record a versioned investigation with excerpts and SHA-256 evidence hashes.
+  Export its timeline and evidence to Markdown from the CLI.
+- Load business rules and coordinate work across Codex and Cursor. A private
+  profile can also supply coding preferences, architecture by language, and
+  minimum project requirements.
+- Run locally over stdio or self-host behind HTTPS with one revocable bearer
+  token per device. SQLite stores data on the host you choose.
 
-No diretório do repositório, com Rust via rustup e um compilador C local para
-o SQLite embutido:
+## Install with an agent
+
+Paste this into a coding agent with terminal access.
+
+```text
+Install Context MCP for my MCP client. Detect my operating system and CPU.
+Download the matching archive and SHA256SUMS from
+https://github.com/arthurhoch/context-mcp/releases/latest.
+Verify the archive checksum and extract it to a permanent location.
+Use "context-mcp demo <new-directory>" to create a synthetic catalog.
+Run "context-mcp --config <demo>/catalog.toml validate" and index pw-fixture,
+geral, and pw-utilitarios with that catalog. Register the stdio launcher with
+absolute paths using "context-mcp --config <demo>/catalog.toml serve".
+Preserve my existing MCP entries and catalogs. After the client reconnects,
+look up PW-MOEDA-042 in pw-fixture and open its verified evidence.
+```
+
+## Download and run
+
+The release archives include the executable, documentation, and configuration
+examples. Rust is needed only when building from source.
+
+| System | x64 (Intel/AMD) | ARM64 (Apple Silicon/ARM) |
+| --- | --- | --- |
+| macOS | [Download](https://github.com/arthurhoch/context-mcp/releases/latest/download/context-mcp-macos-x64.tar.gz) | [Download](https://github.com/arthurhoch/context-mcp/releases/latest/download/context-mcp-macos-arm64.tar.gz) |
+| Linux | [Download](https://github.com/arthurhoch/context-mcp/releases/latest/download/context-mcp-linux-x64.tar.gz) | [Download](https://github.com/arthurhoch/context-mcp/releases/latest/download/context-mcp-linux-arm64.tar.gz) |
+| Windows | [Download](https://github.com/arthurhoch/context-mcp/releases/latest/download/context-mcp-windows-x64.zip) | [Download](https://github.com/arthurhoch/context-mcp/releases/latest/download/context-mcp-windows-arm64.zip) |
+
+Choose a platform-specific `.mcpb` asset if your client supports MCP bundles.
+The bundle launches the server over stdio and prompts for a catalog TOML.
+See the [download verification guide](docs/releases.md#verify-a-download) for
+checksums and GitHub build attestations.
+
+### Try the demo
+
+Run this from an extracted macOS or Linux archive.
 
 ```sh
-cargo build --locked
-bin="$PWD/target/debug/context-mcp"
+bin="$PWD/context-mcp"
 demo="$(mktemp -d)/context-demo"
 "$bin" demo "$demo"
 "$bin" --config "$demo/catalog.toml" validate
@@ -30,31 +67,25 @@ demo="$(mktemp -d)/context-demo"
 "$bin" --config "$demo/catalog.toml" index pw-utilitarios
 ```
 
-A demo cria três projetos e uma investigação fictícia. O comando `demo`
-exige um destino novo, gera `$demo/investigacao.md` e imprime seu
-`investigation_id`. O binário serve em stdio com
-`"$bin" --config "$demo/catalog.toml" serve`. O cliente normalmente inicia
-esse processo por conta própria.
+On Windows, use `context-mcp.exe` and pass a new directory as the demo
+destination. The demo produces a catalog, a synthetic investigation, and
+`investigacao.md`. After connecting a client, ask it to find `PW-MOEDA-042`
+in `pw-fixture` and open the evidence. It should find that providing a fixture
+`RecipientId` made the simulated operation succeed. The demo uses synthetic
+files and logs.
 
-### Exportar para Markdown
-
-Substitua `UUID-DO-JSON-DA-DEMO` pelo `investigation_id` que a demo imprimiu.
-Para outras investigações, copie esse ID de `search_context` ou `record_context`.
+To export an investigation, use its UUID from the demo output or
+`search_context`.
 
 ```sh
-investigacao="UUID-DO-JSON-DA-DEMO"
-"$bin" --config "$demo/catalog.toml" export pw-fixture "$investigacao" > "$demo/exportacao.md"
+"$bin" --config "$demo/catalog.toml" export pw-fixture INVESTIGATION_UUID > investigation.md
 ```
 
-O relatório traz a linha do tempo, as versões, os recortes históricos e
-seus hashes SHA-256. A exportação usa os dados registrados no SQLite e
-funciona com as fontes originais indisponíveis.
+## Connect your MCP client
 
 ### Codex
 
-Com as variáveis do bloco acima, registre o servidor quando quiser conectá-lo
-ao seu cliente. Abra um chat novo no projeto para usar a conexão.
-[Documentação do Codex](https://developers.openai.com/codex/mcp)
+With the paths from the demo above, register the launcher and open a new chat.
 
 ```sh
 codex mcp add context-mcp -- "$bin" --config "$demo/catalog.toml" serve
@@ -63,54 +94,62 @@ codex mcp list
 
 ### Cursor
 
-Inclua a entrada em `.cursor/mcp.json` no projeto, preservando as entradas já
-existentes. Substitua os dois caminhos pelos valores de `$bin` e
-`$demo/catalog.toml`. Em Windows, use o binário `.exe` e escape as barras
-invertidas nos valores JSON. [Documentação do Cursor](https://cursor.com/docs/mcp)
+Merge this entry into `~/.cursor/mcp.json` for all workspaces or
+`.cursor/mcp.json` for one workspace. Use absolute paths to your binary and catalog.
 
 ```json
 {
   "mcpServers": {
     "context-mcp": {
-      "command": "/caminho/absoluto/context-mcp/target/debug/context-mcp",
-      "args": ["--config", "/caminho/absoluto/context-demo/catalog.toml", "serve"]
+      "command": "/absolute/path/context-mcp",
+      "args": ["--config", "/absolute/path/context-demo/catalog.toml", "serve"]
     }
   }
 }
 ```
 
-### Pergunta para um chat novo
+### GitHub Copilot in VS Code
 
-> No projeto `pw-fixture`, já tivemos o erro PW-MOEDA-042 no EnviarMoedas.ps1?
-> Abra a evidência e diga o que foi verificado.
+Use the [Copilot setup guide](docs/copilot.md) for local stdio or for a
+self-hosted server authenticated with an environment variable.
 
-A busca devolve a correção verificada e o diagnóstico. Ao abrir a referência
-da correção, o agente vê o trecho de `EnviarMoedas.ps1:4–6`, o log fictício
-`simulacao-002.log:2–4` e a tentativa descartada de aumentar o timeout.
-A fixture registra que fornecer um `RecipientId` fictício fez a simulação
-aceitá-lo. A simulação é uma fixture de texto e a demo não executa PowerShell.
+## Self-host and enable personal memory
 
-No mesmo projeto, busque por `PADRAO-REGISTRO-001` para encontrar a convenção
-de logs do projeto geral e por `PW-LOG-017` para encontrar o diagnóstico
-do projeto relacionado `pw-utilitarios`. Abra cada referência com o
-`project_id` do resultado.
+Run `serve-http` on loopback behind your HTTPS reverse proxy. Publish
+`/mcp`, `/agent-context`, and `/personal-memory` through the proxy and give
+each computer its own token. See the [VPS and client setup guide](docs/proxy.md).
 
-Para conferir esse fluxo sem instalar um cliente, rode o teste que inicia o
-binário real e imprime as referências e os recortes.
+Create a profile on the server and issue device tokens linked to it.
+Personal entries stay in a separate SQLite database. A preference or rule
+can apply everywhere, or be scoped to a language or project. A new profile
+includes editable readability, architecture, and verification defaults.
+Use the [personal memory guide](docs/memoria-pessoal.md) to install the
+user-level hooks for Codex and Cursor.
+
+Codex loads personal memory on prompt submission. Cursor loads it
+asynchronously when a chat opens. The personal memory CLI can read or update
+the profile from either client when the device token is available.
+
+## MCP tools
+
+| Tool | Purpose |
+| --- | --- |
+| `list_projects` | Discover project IDs and their available sources. |
+| `search_context` | Search files, saved investigation entries, and configured shared context. |
+| `open_reference` | Read a reference with its origin, version, and evidence. |
+| `record_context` | Save a durable finding, decision, or verification with evidence. |
+
+Pass the exact `project_id` for project operations. See the
+[MCP contract](docs/mcp.md) for arguments, search scope, and pagination.
+
+## Build from source
+
+From the repository root, use rustup with the pinned toolchain and a C
+compiler for the bundled SQLite library.
 
 ```sh
-cargo test --locked --test stdio demo_resolves_an_error_to_cause_and_verification_in_two_calls -- --nocapture
+cargo build --release --locked
+target/release/context-mcp --version
 ```
 
-## Configuração, memória e operação
-
-- [Catálogo, contexto compartilhado, exportação, backup e restauração](docs/operacao.md)
-- [Quatro ferramentas MCP, schemas e exemplos JSON](docs/mcp.md)
-- [Skill de uso e trecho de AGENTS.md para projetos consumidores](docs/skills.md)
-- [Ideias de projetos semelhantes](docs/referencias.md)
-- [Git, CI e releases](docs/pipeline.md)
-
-O desenvolvimento usa a toolchain em `rust-toolchain.toml` e as verificações de
-[AGENTS.md](AGENTS.md). SQLite com FTS5, os recortes e o transporte são locais.
-O índice é lexical. A memória captura os registros enviados explicitamente
-pelas ferramentas MCP.
+[Documentation](docs/README.md) · [Changelog](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Security](https://github.com/arthurhoch/context-mcp/security/policy)
