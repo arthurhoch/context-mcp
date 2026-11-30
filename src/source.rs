@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     config::{Project, Source, SourceKind},
     error::{Error, Result},
-    policy::{contains_secret, digest, plain_text},
+    policy::{contains_secret, digest, digest_hex, plain_text},
 };
 
 pub const MAX_FILE: usize = 1_048_576;
@@ -80,7 +80,7 @@ impl<'a> SourceTree<'a> {
                 hash.update(age.as_nanos().to_be_bytes());
             }
         }
-        Ok((files, format!("{:x}", hash.finalize())))
+        Ok((files, digest_hex(&hash.finalize())))
     }
 
     pub fn read(&self, candidate: &Candidate<'_>) -> Result<Option<TextFile>> {

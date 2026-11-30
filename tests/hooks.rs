@@ -9,7 +9,6 @@ use std::{
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Child,
@@ -121,7 +120,8 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
         .unwrap();
     database.execute(
         "INSERT INTO device_tokens (token_id, device, token_hash) VALUES ('old-id', 'legacy', ?1)",
-        [format!("{:x}", Sha256::digest(legacy.as_bytes()))],
+        // Hash stored by version 1 for the synthetic token above.
+        ["9f359c8fc4cfcf67d17d352044e249717cf6fd5208ef07990f38fc3c97e7f7af"],
     ).unwrap();
     drop(database);
 
