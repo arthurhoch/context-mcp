@@ -10,14 +10,18 @@ use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{AUTHORIZATION, CACHE_CONTROL, HOST, ORIGIN, WWW_AUTHENTICATE},
+        header::{
+            AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, ORIGIN, REFERRER_POLICY,
+            WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
+        },
         uri::Authority,
     },
     middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::post,
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
 };
 use axum_server::tls_rustls::{RustlsConfig, from_tcp_rustls};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::Args;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
@@ -32,9 +36,11 @@ use crate::{
     personal,
     storage::Storage,
     tokens::{Principal, Tokens, hash_if_valid},
+    wiki,
 };
 
-const MAX_BODY_BYTES: usize = 128 * 1024;
+// Leave room for a 64 KiB note with JSON escaping, metadata and evidence.
+const MAX_BODY_BYTES: usize = 160 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
@@ -45,6 +51,9 @@ pub struct Options {
     /// Accepted hostname or host:port, as used by the client. Repeat for multiple names.
     #[arg(long, required = true)]
     host: Vec<String>,
+    /// Enable the read-only HTML wiki at /wiki.
+    #[arg(long)]
+    wiki: bool,
     /// PEM server certificate followed by any intermediate certificates.
     #[arg(long)]
     cert: PathBuf,
@@ -61,6 +70,9 @@ pub struct LocalOptions {
     /// Incoming Host forwarded by the reverse proxy. Repeat for multiple names.
     #[arg(long, required = true)]
     host: Vec<String>,
+    /// Enable the read-only HTML wiki at /wiki.
+    #[arg(long)]
+    wiki: bool,
 }
 
 struct Auth {
@@ -108,7 +120,7 @@ pub async fn serve_tls(catalog: Catalog, options: Options) -> Result<()> {
                 "Could not load the PEM certificate and matching private key.",
             )
         })?;
-    let router = router(catalog, options.host)?;
+    let router = router(catalog, options.host, options.wiki)?;
     let listener = bind(options.listen)?;
     let local_addr = listener.local_addr()?;
     let server = from_tcp_rustls(listener, tls)?.first_request_timeout(Duration::from_secs(15));
@@ -127,7 +139,7 @@ pub async fn serve_local(catalog: Catalog, options: LocalOptions) -> Result<()> 
             "Bind HTTP to a loopback address and use a reverse proxy.",
         ));
     }
-    let router = router(catalog, options.host)?;
+    let router = router(catalog, options.host, options.wiki)?;
     let listener = bind(options.listen)?;
     let local_addr = listener.local_addr()?;
     let server = axum_server::from_tcp(listener)?.first_request_timeout(Duration::from_secs(15));
@@ -148,7 +160,7 @@ fn server_error(_: std::io::Error) -> Error {
     Error::new("HTTP_ERROR", "The HTTP server could not continue.")
 }
 
-fn router(catalog: Catalog, hosts: Vec<String>) -> Result<Router> {
+fn router(catalog: Catalog, hosts: Vec<String>, wiki_enabled: bool) -> Result<Router> {
     let authorities = hosts
         .iter()
         .map(|host| {
@@ -180,10 +192,10 @@ fn router(catalog: Catalog, hosts: Vec<String>) -> Result<Router> {
         hosts: authorities,
     });
     let agent = Arc::new(AgentState {
-        catalog,
+        catalog: catalog.clone(),
         slots: Arc::new(Semaphore::new(8)),
     });
-    Ok(Router::new()
+    let mut router = Router::new()
         .route(
             "/agent-context",
             post(agent_context).layer(DefaultBodyLimit::max(4096)),
@@ -193,8 +205,16 @@ fn router(catalog: Catalog, hosts: Vec<String>) -> Result<Router> {
             post(personal_memory).layer(DefaultBodyLimit::max(12 * 1024)),
         )
         .with_state(agent)
-        .route_service("/mcp", service)
-        .route_layer(middleware::from_fn_with_state(auth, authenticate)))
+        .route_service("/mcp", service);
+    if wiki_enabled {
+        router = router.merge(wiki::router(catalog));
+    }
+    let router = router.route_layer(middleware::from_fn_with_state(auth, authenticate));
+    Ok(if wiki_enabled {
+        router.route("/wiki", get(|| async { Redirect::temporary("/wiki/") }))
+    } else {
+        router
+    })
 }
 
 async fn agent_context(
@@ -224,12 +244,14 @@ async fn personal_memory(
 }
 
 async fn authenticate(State(auth): State<Arc<Auth>>, mut request: Request, next: Next) -> Response {
-    // Desktop clients have no Origin. Reject browser requests before inspecting credentials.
+    let path = request.uri().path();
+    let wiki = path.starts_with("/wiki/");
+    // Reject cross-origin requests before inspecting credentials.
     if request.headers().contains_key(ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(hash) = bearer_hash(request.headers()) else {
-        return unauthorized();
+    let Some(hash) = authorization_hash(request.headers(), wiki) else {
+        return unauthorized(wiki);
     };
     request.headers_mut().remove(AUTHORIZATION);
     if request.uri().path() != "/mcp" && !allowed_host(&request, &auth.hosts) {
@@ -245,7 +267,7 @@ async fn authenticate(State(auth): State<Arc<Auth>>, mut request: Request, next:
     .await;
     let principal = match verified {
         Ok(Ok(Some(principal))) => principal,
-        Ok(Ok(None)) => return unauthorized(),
+        Ok(Ok(None)) => return unauthorized(wiki),
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     request.extensions_mut().insert(principal);
@@ -256,6 +278,17 @@ async fn authenticate(State(auth): State<Arc<Auth>>, mut request: Request, next:
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if wiki {
+        let headers = response.headers_mut();
+        headers.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            ),
+        );
+        headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    }
     response
 }
 
@@ -276,27 +309,35 @@ fn allowed_host(request: &Request, hosts: &[Authority]) -> bool {
     })
 }
 
-fn bearer_hash(headers: &HeaderMap) -> Option<String> {
+fn authorization_hash(headers: &HeaderMap, wiki: bool) -> Option<String> {
     let mut values = headers.get_all(AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
     if values.next().is_some() {
         return None;
     }
     let (scheme, token) = value.split_once(' ')?;
-    if scheme.eq_ignore_ascii_case("bearer") {
-        return hash_if_valid(token.trim_start_matches(' '));
+    let token = token.trim_start_matches(' ');
+    if !wiki && scheme.eq_ignore_ascii_case("bearer") {
+        return hash_if_valid(token);
+    }
+    if wiki && scheme.eq_ignore_ascii_case("basic") && token.len() <= 128 {
+        let credentials = STANDARD.decode(token).ok()?;
+        let credentials = std::str::from_utf8(&credentials).ok()?;
+        return hash_if_valid(credentials.strip_prefix("wiki:")?);
     }
     None
 }
 
-fn unauthorized() -> Response {
+fn unauthorized(wiki: bool) -> Response {
+    let challenge = if wiki {
+        "Basic realm=\"Context MCP Wiki\""
+    } else {
+        "Bearer realm=\"context-mcp\""
+    };
     (
         StatusCode::UNAUTHORIZED,
         [
-            (
-                WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer realm=\"context-mcp\""),
-            ),
+            (WWW_AUTHENTICATE, HeaderValue::from_static(challenge)),
             (CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
     )

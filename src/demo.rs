@@ -20,6 +20,7 @@ pub struct DemoOutput {
     project_id: &'static str,
     investigation_id: String,
     markdown: PathBuf,
+    note_reference_id: String,
 }
 
 pub fn create(destination: &Path) -> Result<DemoOutput> {
@@ -30,20 +31,20 @@ pub fn create(destination: &Path) -> Result<DemoOutput> {
             include_str!("../examples/demo/catalog.toml"),
         ),
         (
-            "projects/pw-fixture.toml",
-            include_str!("../examples/demo/pw-fixture.toml"),
+            "projects/sample-app.toml",
+            include_str!("../examples/demo/sample-app.toml"),
         ),
         (
             "projects/geral.toml",
             include_str!("../examples/demo/geral.toml"),
         ),
         (
-            "projects/pw-utilitarios.toml",
-            include_str!("../examples/demo/pw-utilitarios.toml"),
+            "projects/tools.toml",
+            include_str!("../examples/demo/tools.toml"),
         ),
         (
-            "pw-src/EnviarMoedas.ps1",
-            include_str!("../examples/demo/pw-src/EnviarMoedas.ps1"),
+            "app-src/validate-config.ps1",
+            include_str!("../examples/demo/app-src/validate-config.ps1"),
         ),
         (
             "guides/operacao.md",
@@ -73,21 +74,21 @@ pub fn create(destination: &Path) -> Result<DemoOutput> {
     let config = fs::canonicalize(destination.join("catalog.toml"))?;
     let catalog = Catalog::load(&config)?;
     let storage = Storage::initialize(&catalog.storage)?;
-    let project = catalog.project("pw-fixture")?;
+    let project = catalog.project("sample-app")?;
     let mut conn = storage.connect()?;
 
     let mut symptom = entry(
         "demo-symptom",
         EventKind::Symptom,
-        "EnviarMoedas.ps1 falhou com PW-MOEDA-042: destinatário ausente.",
+        "validate-config.ps1 falhou com CONFIG-001: caminho de configuração ausente.",
     );
-    symptom.question = Some("Já tivemos o erro PW-MOEDA-042 no EnviarMoedas.ps1?".into());
+    symptom.question = Some("Já tivemos o erro CONFIG-001 no validate-config.ps1?".into());
     let investigation = record(&mut conn, project, symptom)?.investigation_id;
 
     let mut attempt = entry(
         "demo-attempt",
         EventKind::Attempt,
-        "Aumentar o timeout foi descartado. PW-MOEDA-042 ocorreu antes da etapa de envio na simulação.",
+        "Aumentar o timeout foi descartado. CONFIG-001 ocorreu na validação da entrada.",
     );
     attempt.investigation_id = Some(investigation.clone());
     record(&mut conn, project, attempt)?;
@@ -95,7 +96,7 @@ pub fn create(destination: &Path) -> Result<DemoOutput> {
     let cause = EvidenceInput::File {
         purpose: Purpose::Cause,
         source_id: "scripts".into(),
-        path: "EnviarMoedas.ps1".into(),
+        path: "validate-config.ps1".into(),
         start_line: 4,
         end_line: Some(6),
         run_id: None,
@@ -103,7 +104,7 @@ pub fn create(destination: &Path) -> Result<DemoOutput> {
     let mut diagnosis = entry(
         "demo-diagnosis",
         EventKind::Diagnosis,
-        "PW-MOEDA-042 era disparado porque RecipientId chegava vazio ao EnviarMoedas.ps1.",
+        "CONFIG-001 era disparado porque ConfigPath estava vazio ao chamar validate-config.ps1.",
     );
     diagnosis.investigation_id = Some(investigation.clone());
     diagnosis.evidence.push(cause);
@@ -112,17 +113,18 @@ pub fn create(destination: &Path) -> Result<DemoOutput> {
     let mut fix = entry(
         "demo-fix",
         EventKind::VerifiedFix,
-        "PW-MOEDA-042 no EnviarMoedas.ps1 foi resolvido na simulação ao preencher RecipientId.",
+        "CONFIG-001 no validate-config.ps1 foi resolvido na simulação ao fornecer ConfigPath.",
     );
     fix.investigation_id = Some(investigation.clone());
-    fix.answer =
-        Some("Passar RecipientId não vazio à chamada do script na versão fictícia.".into());
-    fix.verification = Some("A execução fictícia simulacao-002 aceitou o identificador fornecido e não emitiu PW-MOEDA-042. Nenhuma moeda foi movimentada.".into());
+    fix.answer = Some("Passar um caminho de configuração não vazio ao script.".into());
+    fix.verification = Some(
+        "A execução simulacao-002 aceitou o caminho fornecido e concluiu sem CONFIG-001.".into(),
+    );
     fix.evidence = vec![
         EvidenceInput::File {
             purpose: Purpose::Cause,
             source_id: "scripts".into(),
-            path: "EnviarMoedas.ps1".into(),
+            path: "validate-config.ps1".into(),
             start_line: 4,
             end_line: Some(6),
             run_id: None,
@@ -138,21 +140,35 @@ pub fn create(destination: &Path) -> Result<DemoOutput> {
     ];
     record(&mut conn, project, fix)?;
 
+    let mut note = entry(
+        "demo-note",
+        EventKind::Note,
+        "Como retomar a configuração local",
+    );
+    note.keywords.clear();
+    note.version = None;
+    note.body = Some(
+        "- Confira o caminho do catálogo.\n- Próximo passo: validar a configuração em outro ambiente."
+            .into(),
+    );
+    let note_reference_id = record(&mut conn, project, note)?.reference_id;
+
     let markdown = config.with_file_name("investigacao.md");
     let mut output = fs::File::create_new(&markdown)?;
     let view = conn.transaction()?;
     export::investigation(&view, project, &investigation, &mut output)?;
     Ok(DemoOutput {
         catalog: config,
-        project_id: "pw-fixture",
+        project_id: "sample-app",
         investigation_id: investigation,
         markdown,
+        note_reference_id,
     })
 }
 
 fn entry(key: &str, kind: EventKind, summary: &str) -> RecordRequest {
     RecordRequest {
-        project_id: "pw-fixture".into(),
+        project_id: "sample-app".into(),
         idempotency_key: key.into(),
         investigation_id: None,
         supersedes: None,
@@ -161,12 +177,13 @@ fn entry(key: &str, kind: EventKind, summary: &str) -> RecordRequest {
         question: None,
         answer: None,
         keywords: vec![
-            "PW-MOEDA-042".into(),
-            "EnviarMoedas.ps1".into(),
-            "RecipientId".into(),
+            "CONFIG-001".into(),
+            "validate-config.ps1".into(),
+            "ConfigPath".into(),
         ],
         version: Some("fixture-v1".into()),
         verification: None,
         evidence: Vec::new(),
+        body: None,
     }
 }

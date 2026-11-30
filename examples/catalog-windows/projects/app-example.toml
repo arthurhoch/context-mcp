@@ -1,17 +1,17 @@
-id = "pw-autonomo"
-description = "Scripts e documentação do projeto pw-autonomo."
+id = "app-example"
+description = "Código e documentação da aplicação."
 
 [[sources]]
 id = "projeto"
-root = 'F:\PERFECT_WORLD_DEV\pw-autonomo'
+root = 'C:\Projects\app-example'
 kind = "code"
 include = ["**/*.ps1", "**/*.psm1", "**/*.md"]
 exclude = ["**/fixtures/privadas", "**/fixtures/privadas/**"]
 
 # Exemplo. Ajuste para a subpasta exata do material que pode ser indexado.
 [[sources]]
-id = "manual-de-envio"
-root = 'F:\PERFECT_WORLD_DEV\acervo\guias\envio-moedas'
+id = "runbook"
+root = 'C:\Projects\app-example\docs'
 kind = "docs"
-version = "guia-revisao-exemplo"
+version = "runbook-v1"
 include = ["**/*.md", "**/*.txt"]

@@ -14,8 +14,10 @@ pub struct Pagination {
 pub struct SearchRequest {
     /// Exact ID from list_projects.
     pub project_id: String,
-    /// Error, symptom, script name, path, or decision to find.
-    pub query: String,
+    /// Text, keyword, path, or error to find. Omit to list recent saved entries.
+    pub query: Option<String>,
+    /// Only return saved entries of this kind, for example note.
+    pub kind: Option<EventKind>,
     /// Optional exact material version. Includes unversioned results only when omitted.
     pub version: Option<String>,
     /// all (default): this project, shared context and directly related projects.
@@ -56,8 +58,10 @@ pub struct RecordRequest {
     pub investigation_id: Option<String>,
     /// ID of the earlier entry this observation revisits, in the same investigation.
     pub supersedes: Option<String>,
+    /// Defaults to note for ordinary annotations.
+    #[serde(default)]
     pub kind: EventKind,
-    /// The symptom, finding, attempt and its observed result, or decision to preserve.
+    /// A short note title, finding, or decision.
     pub summary: String,
     pub question: Option<String>,
     pub answer: Option<String>,
@@ -71,11 +75,16 @@ pub struct RecordRequest {
     /// Up to four authorized excerpts. Label cause and verification separately.
     #[serde(default)]
     pub evidence: Vec<EvidenceInput>,
+    /// Optional page text, up to 64 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
+    #[default]
+    Note,
     Symptom,
     Hypothesis,
     Attempt,
@@ -90,6 +99,7 @@ pub enum EventKind {
 impl EventKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Note => "note",
             Self::Symptom => "symptom",
             Self::Hypothesis => "hypothesis",
             Self::Attempt => "attempt",
@@ -158,6 +168,8 @@ pub struct EventDetail {
     pub keywords: Vec<String>,
     pub version: Option<String>,
     pub verification: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -184,6 +196,9 @@ pub struct RecordOutput {
     pub investigation_id: String,
     pub entry_id: String,
     pub reference_id: String,
+    /// Stable reference to the newest revision of a note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_reference_id: Option<String>,
     pub sequence: i64,
     pub recorded_at: String,
     pub replayed: bool,
@@ -216,6 +231,9 @@ pub enum OpenItem {
         #[serde(flatten)]
         detail: EventDetail,
         evidence: Vec<EvidenceLink>,
+    },
+    NoteText {
+        text: String,
     },
     Evidence {
         reference_id: String,
@@ -257,6 +275,8 @@ pub enum SearchHit {
         project_id: String,
         reference_id: String,
         investigation_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page_reference_id: Option<String>,
         kind: EventKind,
         summary: String,
         version: Option<String>,
@@ -279,6 +299,7 @@ pub enum SearchHit {
 #[derive(Clone, Copy, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexState {
+    NotSearched,
     NotIndexed,
     Stale,
     Empty,

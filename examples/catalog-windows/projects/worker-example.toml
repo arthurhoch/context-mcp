@@ -1,0 +1,8 @@
+id = "worker-example"
+description = "Código e documentação do serviço de tarefas."
+
+[[sources]]
+id = "projeto"
+root = 'C:\Projects\worker-example'
+kind = "code"
+include = ["**/*.ps1", "**/*.psm1", "**/*.md"]

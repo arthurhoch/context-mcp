@@ -7,7 +7,7 @@ use crate::{
     config::{Catalog, Project},
     error::{Error, Result},
     index::manifest,
-    memory::{ENTRY_FIELDS, Entry, evidence_links},
+    memory::{ENTRY_FIELDS, Entry, evidence_links, page_reference},
     model::{IndexState, ProjectIndex, SearchHit, SearchMeta, SearchRequest, SearchScope},
     page::{Page, Window, serialization_error},
     policy::{check_text, prefix},
@@ -27,6 +27,11 @@ const MATCHES: &str = "
         FROM entry_fts JOIN entries e ON e.seq=entry_fts.rowid
         JOIN search_projects p ON p.project_id=e.project_id
         WHERE entry_fts MATCH ?1 AND (?4 IS NULL OR e.version=?4)
+          AND (?9 IS NULL OR e.kind=?9)
+          AND (e.kind <> 'note' OR NOT EXISTS (
+              SELECT 1 FROM entries newer WHERE newer.investigation_id=e.investigation_id
+                AND newer.kind='note' AND newer.seq>e.seq
+          ))
     ),
     matching_chunks AS MATERIALIZED (
         SELECT c.id, c.file_id, f.path, c.start_line, f.project_id, p.scope_order,
@@ -68,6 +73,16 @@ const MATCHES: &str = "
     SELECT entry, id, project_id FROM matches
     ORDER BY relevance DESC, score, scope_order, entry DESC, id DESC LIMIT ?6 OFFSET ?7";
 
+const RECENT_ENTRIES: &str = "
+    SELECT 1, e.seq, e.project_id
+    FROM json_each(?1) p JOIN entries e ON e.project_id=json_extract(p.value, '$.project_id')
+    WHERE (?2 IS NULL OR e.version=?2) AND (?3 IS NULL OR e.kind=?3)
+      AND (e.kind <> 'note' OR NOT EXISTS (
+          SELECT 1 FROM entries newer WHERE newer.investigation_id=e.investigation_id
+            AND newer.kind='note' AND newer.seq>e.seq
+      ))
+    ORDER BY e.seq DESC LIMIT ?4 OFFSET ?5";
+
 #[derive(Serialize)]
 struct SearchTarget<'a> {
     project_id: &'a str,
@@ -80,30 +95,37 @@ pub fn search(
     project: &Project,
     request: SearchRequest,
 ) -> Result<Page<SearchHit, SearchMeta>> {
-    check_text(&request.query, 1_024, "query")?;
+    let terms = request
+        .query
+        .as_deref()
+        .map(|query| {
+            check_text(query, 1_024, "query")?;
+            query_terms(query)
+        })
+        .transpose()?;
     if let Some(version) = &request.version {
         check_text(version, 100, "version")?;
     }
-    let (any, all, phrase) = query_terms(&request.query)?;
-    let name = request.query.trim().replace('\\', "/").to_ascii_lowercase();
     let projects = search_projects(catalog, project, request.scope)?;
+    let kind = request.kind.map(|kind| kind.as_str());
+    let search_files = terms.is_some() && kind.is_none();
 
     // FTS5's BM25 statistics cover the full corpus. Invalidate cursors when
     // its ranking can change, including after writes to other projects.
     let corpus: (i64, i64) = conn.query_row(
         "SELECT (SELECT coalesce(max(seq), 0) FROM entries),
-                (SELECT coalesce(sum(generation), 0) FROM index_state)",
-        [],
+                CASE WHEN ?1 THEN (SELECT coalesce(sum(generation), 0) FROM index_state) ELSE 0 END",
+        [search_files],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let origin = index_status(conn, project)?;
+    let origin = index_status(conn, project, search_files)?;
     let searched_projects = projects
         .into_iter()
         .map(|target| {
             if target.id == project.id {
                 Ok(origin.clone())
             } else {
-                index_status(conn, target)
+                index_status(conn, target, search_files)
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -128,30 +150,58 @@ pub fn search(
             &request.query,
             &request.version,
             request.scope,
+            kind,
             &targets,
             corpus,
         ),
     )?;
-    let mut statement = conn.prepare(MATCHES)?;
-    let matches = statement.query_map(
-        params![
-            any,
-            all,
-            targets,
-            request.version,
-            name,
-            window.fetch(),
-            window.offset,
-            phrase,
-        ],
-        |row| {
-            Ok((
-                row.get::<_, bool>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        },
-    )?;
+    let mut statement = conn.prepare(if terms.is_some() {
+        MATCHES
+    } else {
+        RECENT_ENTRIES
+    })?;
+    let read_match = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, bool>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    };
+    let matches = match &terms {
+        Some((any, all, phrase)) => {
+            let name = request
+                .query
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            statement.query_map(
+                params![
+                    any,
+                    all,
+                    targets,
+                    request.version,
+                    name,
+                    window.fetch(),
+                    window.offset,
+                    phrase,
+                    kind
+                ],
+                read_match,
+            )?
+        }
+        None => statement.query_map(
+            params![
+                targets,
+                request.version,
+                kind,
+                window.fetch(),
+                window.offset
+            ],
+            read_match,
+        )?,
+    };
 
     let mut result = Vec::new();
     let mut entries = conn.prepare(&format!(
@@ -163,6 +213,7 @@ pub fn search(
          FROM indexed_chunks c JOIN indexed_files f ON f.id=c.file_id JOIN file_fts ON file_fts.rowid=c.id
          WHERE c.id=?1 AND file_fts MATCH ?2",
     )?;
+    let match_expression = terms.as_ref().map(|(any, _, _)| any);
     for hit in matches {
         let (entry, id, project_id) = hit?;
         let hit = if entry {
@@ -170,6 +221,7 @@ pub fn search(
             SearchHit::Entry {
                 project_id,
                 reference_id: format!("entry:{}", entry.id),
+                page_reference_id: page_reference(entry.detail.kind, &entry.investigation),
                 investigation_id: entry.investigation,
                 kind: entry.detail.kind,
                 summary: entry.detail.summary,
@@ -179,7 +231,7 @@ pub fn search(
                 evidence: evidence_links(conn, &entry.id)?,
             }
         } else {
-            files.query_row(params![id, any], |row| {
+            files.query_row(params![id, match_expression], |row| {
                 let body = row.get_ref(5)?.as_str()?;
                 Ok(SearchHit::IndexedFile {
                     project_id,
@@ -231,11 +283,20 @@ fn search_projects<'a>(
     Ok(targets)
 }
 
-fn index_status(conn: &Connection, project: &Project) -> Result<ProjectIndex> {
-    Ok(manifest(conn, project)?.map_or_else(
+fn index_status(conn: &Connection, project: &Project, search_files: bool) -> Result<ProjectIndex> {
+    let indexed = if search_files {
+        manifest(conn, project)?
+    } else {
+        None
+    };
+    Ok(indexed.map_or_else(
         || ProjectIndex {
             project_id: project.id.clone(),
-            index_state: IndexState::NotIndexed,
+            index_state: if search_files {
+                IndexState::NotIndexed
+            } else {
+                IndexState::NotSearched
+            },
             index_reason: None,
             indexed_at: None,
             indexed_files: 0,

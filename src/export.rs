@@ -64,6 +64,7 @@ fn write_entry(conn: &Connection, entry: Entry, output: &mut impl Write) -> Resu
         ("Resumo", Some(detail.summary.as_str())),
         ("Pergunta", detail.question.as_deref()),
         ("Resposta", detail.answer.as_deref()),
+        ("Anotação", detail.body.as_deref()),
         ("Verificação", detail.verification.as_deref()),
     ] {
         if let Some(value) = value {

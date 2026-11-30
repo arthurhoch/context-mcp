@@ -1,4 +1,4 @@
-# Procedimento fictício de simulação
+# Configuração da aplicação
 
-Ao receber PW-MOEDA-042 em EnviarMoedas.ps1, confira se a chamada fornece RecipientId.
-A fixture usa identificadores fictícios e não movimenta moedas.
+Ao receber CONFIG-001 em validate-config.ps1, confira se a chamada fornece ConfigPath.
+Informe o caminho na opção `-ConfigPath`.

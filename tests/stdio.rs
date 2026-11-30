@@ -241,7 +241,7 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
     let index = run(Command::new(binary())
         .arg("--config")
         .arg(&config)
-        .args(["index", "pw-fixture"]));
+        .args(["index", "sample-app"]));
     assert_eq!(index["indexed_files"], 3);
 
     let mut client = Client::start(&config).await;
@@ -269,12 +269,9 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
     let projects = client.ok("list_projects", json!({})).await;
     assert_eq!(projects["items"][0]["project_id"], "geral");
     assert_eq!(projects["items"][0]["is_shared"], true);
-    assert_eq!(
-        projects["items"][1]["related_projects"],
-        json!(["pw-utilitarios"])
-    );
+    assert_eq!(projects["items"][1]["related_projects"], json!(["tools"]));
     let hits = client.ok("search_context", json!({
-        "project_id":"pw-fixture","query":"Já tivemos o erro PW-MOEDA-042 no EnviarMoedas.ps1?"
+        "project_id":"sample-app","query":"Já tivemos o erro CONFIG-001 no validate-config.ps1?"
     })).await;
     assert_eq!(hits["meta"]["index_state"], "ready");
     assert_eq!(hits["items"][0]["kind"], "verified_fix");
@@ -287,18 +284,18 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
     let opened = client
         .ok(
             "open_reference",
-            read("pw-fixture", &hits["items"][0]["reference_id"]),
+            read("sample-app", &hits["items"][0]["reference_id"]),
         )
         .await;
     let evidence = items(&opened);
     assert_eq!(evidence[1]["purpose"], "cause");
-    assert_eq!(evidence[1]["origin"]["path"], "EnviarMoedas.ps1");
+    assert_eq!(evidence[1]["origin"]["path"], "validate-config.ps1");
     assert_eq!(evidence[1]["current_status"], "matches");
     assert!(
         evidence[1]["excerpt"]
             .as_str()
             .unwrap()
-            .contains("throw 'PW-MOEDA-042")
+            .contains("throw 'CONFIG-001")
     );
     assert_eq!(evidence[2]["purpose"], "verification");
     assert_eq!(evidence[2]["origin"]["run_id"], "simulacao-002");
@@ -306,7 +303,7 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
         evidence[2]["excerpt"]
             .as_str()
             .unwrap()
-            .contains("destinatário aceito")
+            .contains("caminho aceito")
     );
     assert!(
         evidence.iter().any(|item| item["kind"] == "attempt"
@@ -316,7 +313,7 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
         .ok(
             "open_reference",
             json!({
-                "project_id":"pw-fixture","reference_id":hits["items"][0]["reference_id"],"limit":1
+                "project_id":"sample-app","reference_id":hits["items"][0]["reference_id"],"limit":1
             }),
         )
         .await;
@@ -325,7 +322,7 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
         .ok(
             "open_reference",
             json!({
-                "project_id":"pw-fixture","reference_id":hits["items"][0]["reference_id"],
+                "project_id":"sample-app","reference_id":hits["items"][0]["reference_id"],
                 "limit":2, "cursor":first["next_cursor"]
             }),
         )
@@ -343,6 +340,151 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
 }
 
 #[tokio::test]
+async fn wiki_pages_are_searchable_and_keep_their_revisions() {
+    let root = tempdir().unwrap();
+    fs::create_dir(root.path().join("projects")).unwrap();
+    let config = root.path().join("catalog.toml");
+    fs::write(&config, include_str!("../examples/notebook/catalog.toml")).unwrap();
+    fs::write(
+        root.path().join("projects/notes.toml"),
+        include_str!("../examples/notebook/projects/notes.toml"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("projects/another.toml"),
+        "id = 'another'\ndescription = 'Another space'",
+    )
+    .unwrap();
+
+    let mut client = Client::start(&config).await;
+    let body = format!(
+        "Checklist\n{}MarcadorOmega",
+        "Revisão diária.\n".repeat(2500)
+    );
+    let request = json!({
+        "project_id":"notes", "idempotency_key":"checklist-v1",
+        "summary":"Checklist de trabalho", "body":body
+    });
+    let original = client.ok("record_context", request.clone()).await;
+    let replayed = client.ok("record_context", request).await;
+    assert_eq!(replayed["replayed"], true);
+    assert_eq!(replayed["page_reference_id"], original["page_reference_id"]);
+
+    let hits = client
+        .ok(
+            "search_context",
+            json!({"project_id":"notes","kind":"note","query":"MarcadorOmega"}),
+        )
+        .await;
+    assert_eq!(hits["meta"]["index_state"], "not_searched");
+    assert_eq!(items(&hits).len(), 1);
+    assert_eq!(
+        hits["items"][0]["page_reference_id"],
+        original["page_reference_id"]
+    );
+    client
+        .error(
+            "open_reference",
+            read("another", &original["page_reference_id"]),
+            "REFERENCE_NOT_FOUND",
+        )
+        .await;
+
+    let mut recovered = String::new();
+    let mut cursor = Value::Null;
+    loop {
+        let page = client
+            .ok(
+                "open_reference",
+                json!({
+                    "project_id":"notes","reference_id":original["page_reference_id"],
+                    "cursor":cursor
+                }),
+            )
+            .await;
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 16 * 1024);
+        for item in items(&page)
+            .iter()
+            .filter(|item| item["type"] == "note_text")
+        {
+            recovered.push_str(item["text"].as_str().unwrap());
+        }
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(recovered, body);
+
+    let revision = client
+        .ok(
+            "record_context",
+            json!({
+                "project_id":"notes","idempotency_key":"checklist-v2",
+                "investigation_id":original["investigation_id"],"supersedes":original["entry_id"],
+                "summary":"Checklist atualizado","body":"Confira os testes."
+            }),
+        )
+        .await;
+    assert_eq!(revision["page_reference_id"], original["page_reference_id"]);
+    let current = client
+        .ok(
+            "open_reference",
+            read("notes", &revision["page_reference_id"]),
+        )
+        .await;
+    assert_eq!(current["items"][0]["entry_id"], revision["entry_id"]);
+    assert_eq!(current["items"][1]["text"], "Confira os testes.");
+    assert_eq!(
+        current["items"][2]["reference_id"],
+        original["reference_id"]
+    );
+    let previous = client
+        .ok("open_reference", read("notes", &original["reference_id"]))
+        .await;
+    assert_eq!(previous["items"][0]["entry_id"], original["entry_id"]);
+
+    let recent = client
+        .ok(
+            "search_context",
+            json!({"project_id":"notes","kind":"note"}),
+        )
+        .await;
+    assert_eq!(items(&recent).len(), 1);
+    assert_eq!(recent["items"][0]["reference_id"], revision["reference_id"]);
+    let old_term = client
+        .ok(
+            "search_context",
+            json!({"project_id":"notes","kind":"note","query":"MarcadorOmega"}),
+        )
+        .await;
+    assert!(items(&old_term).is_empty());
+    client
+        .error(
+            "record_context",
+            json!({
+                "project_id":"notes", "idempotency_key":"stale-edit",
+                "investigation_id":original["investigation_id"], "supersedes":original["entry_id"],
+                "summary":"Edição sobre uma revisão antiga"
+            }),
+            "PAGE_CHANGED",
+        )
+        .await;
+
+    let id = original["investigation_id"].as_str().unwrap();
+    let output = successful_output(
+        Command::new(binary())
+            .arg("--config")
+            .arg(&config)
+            .args(["export", "notes", id]),
+    );
+    let exported = String::from_utf8(output.stdout).unwrap();
+    assert!(exported.contains(&body));
+    assert!(exported.contains("Confira os testes."));
+    client.close().await;
+}
+
+#[tokio::test]
 async fn markdown_exports_saved_timeline_versions_and_evidence() {
     let root = tempdir().unwrap();
     let demo = root.path().join("demo");
@@ -353,7 +495,7 @@ async fn markdown_exports_saved_timeline_versions_and_evidence() {
     export
         .arg("--config")
         .arg(&config)
-        .args(["export", "pw-fixture", investigation]);
+        .args(["export", "sample-app", investigation]);
     let before = successful_output(&mut export).stdout;
     assert_eq!(
         before,
@@ -369,16 +511,16 @@ async fn markdown_exports_saved_timeline_versions_and_evidence() {
     assert!(before.contains("Versão do registro: ` fixture-v1 `"));
     assert!(before.contains("Versão da evidência: ` fixture-v1 `"));
     assert!(before.contains("simulacao-002.log:2–4"));
-    assert!(before.contains("RESULTADO: destinatário aceito"));
-    assert!(before.contains("2f01ed4102f16d64aee28866a1eb8d7ccd3c2f7610a04eb832caaf595b138921"));
+    assert!(before.contains("RESULTADO: caminho aceito"));
+    assert!(before.contains("158b307e4cd9849a1186fe4f0b03fcdf6f68004134737f86324d52434de30131"));
 
-    fs::remove_file(demo.join("pw-src/EnviarMoedas.ps1")).unwrap();
+    fs::remove_file(demo.join("app-src/validate-config.ps1")).unwrap();
     assert_eq!(before.as_bytes(), successful_output(&mut export).stdout);
 
     let mut client = Client::start(&config).await;
     let excerpt = "```md\n<img src=https://example.invalid/image>\n```";
     let added = client.ok("record_context", json!({
-        "project_id":"pw-fixture","investigation_id":investigation,"idempotency_key":"extra-run",
+        "project_id":"sample-app","investigation_id":investigation,"idempotency_key":"extra-run",
         "kind":"observation","summary":"Outro recorte de fixture","version":"fixture-v2",
         "evidence":[{"type":"pasted","purpose":"context","origin":"saída fictícia",
             "text":excerpt,"version":"recorte-v3","run_id":"extra-run"}]
@@ -386,7 +528,7 @@ async fn markdown_exports_saved_timeline_versions_and_evidence() {
     let stored = client
         .ok(
             "open_reference",
-            read("pw-fixture", &added["evidence"][0]["reference_id"]),
+            read("sample-app", &added["evidence"][0]["reference_id"]),
         )
         .await;
     let after = String::from_utf8(successful_output(&mut export).stdout).unwrap();
@@ -542,11 +684,11 @@ async fn search_uses_shared_and_direct_projects_with_references_to_the_right_own
 async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
     let fixture = Fixture::new();
     let mut client = Client::start(&fixture.config).await;
-    let query = json!({"project_id":"primary","query":"EnviarMoedas.ps1"});
+    let query = json!({"project_id":"primary","query":"validate-config.ps1"});
     client
         .error(
             "search_context",
-            json!({"project_id":"primary","query":"EnviarMoedas.ps1","scope":"shared"}),
+            json!({"project_id":"primary","query":"validate-config.ps1","scope":"shared"}),
             "SHARED_CONTEXT_NOT_CONFIGURED",
         )
         .await;
@@ -558,8 +700,8 @@ async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
 
     let path = fixture.source("scripts");
     fs::create_dir(&path).unwrap();
-    let script = path.join("EnviarMoedas.ps1");
-    let original = "# ORIGINAL-042\nthrow 'Destinatário ausente'\n";
+    let script = path.join("validate-config.ps1");
+    let original = "# ORIGINAL-042\nthrow 'Caminho de configuração ausente'\n";
     let utf16: Vec<_> = [0xff, 0xfe]
         .into_iter()
         .chain(original.encode_utf16().flat_map(u16::to_le_bytes))
@@ -581,10 +723,10 @@ async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
     let by_path = client
         .ok(
             "search_context",
-            json!({"project_id":"primary","query":"scripts\\EnviarMoedas.ps1","version":"test-v1"}),
+            json!({"project_id":"primary","query":"scripts\\validate-config.ps1","version":"test-v1"}),
         )
         .await;
-    assert_eq!(by_path["items"][0]["path"], "scripts/EnviarMoedas.ps1");
+    assert_eq!(by_path["items"][0]["path"], "scripts/validate-config.ps1");
     let index_ref = &by_path["items"][0]["reference_id"];
     let no_hits = client
         .ok(
@@ -597,7 +739,7 @@ async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
 
     let request = json!({"project_id":"primary","idempotency_key":"remember-cause","kind":"diagnosis",
         "summary":"ORIGINAL-042 diagnosis", "evidence":[{
-            "type":"file","purpose":"cause","source_id":"code","path":"scripts\\EnviarMoedas.ps1","start_line":2
+            "type":"file","purpose":"cause","source_id":"code","path":"scripts\\validate-config.ps1","start_line":2
         }]
     });
     let saved = client.ok("record_context", request.clone()).await;
@@ -617,7 +759,7 @@ async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
             historic["items"][0]["excerpt"]
                 .as_str()
                 .unwrap()
-                .contains("Destinatário ausente")
+                .contains("Caminho de configuração ausente")
         );
     }
     assert_eq!(fixture.index()["changed_files"], 1);
@@ -635,7 +777,7 @@ async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
         .await;
     assert_eq!(
         historic["items"][0]["excerpt"],
-        "throw 'Destinatário ausente'"
+        "throw 'Caminho de configuração ausente'"
     );
     assert_eq!(historic["items"][0]["current_status"], "missing");
     assert_eq!(
@@ -690,7 +832,7 @@ async fn incremental_index_tracks_state_and_preserves_historical_evidence() {
         .await;
     assert_eq!(
         historic["items"][0]["excerpt"],
-        "throw 'Destinatário ausente'"
+        "throw 'Caminho de configuração ausente'"
     );
 }
 

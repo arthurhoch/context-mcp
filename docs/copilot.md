@@ -28,7 +28,7 @@ Use absolute paths on the host that runs Copilot. On Windows, use
 `context-mcp.exe` and paths such as `C:/tools/context-mcp/context-mcp.exe`.
 Open **Chat: Open Customizations**, select **MCP Servers**, and enable
 Context MCP if needed. Accept the server trust prompt if VS Code shows one.
-In an agent session, ask Copilot to find `PW-MOEDA-042` in `pw-fixture` and
+In an agent session, ask Copilot to find `CONFIG-001` in `sample-app` and
 open the supporting evidence. [Manage MCP servers in VS Code](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers)
 
 ## Self-hosted HTTP

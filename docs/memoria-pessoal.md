@@ -13,14 +13,14 @@ Na VPS, atualize o binário, inclua `/personal-memory` na
 um token para cada computador.
 
 ```sh
-context-mcp --config /srv/context-mcp/catalog.toml personal create arthur
-context-mcp --config /srv/context-mcp/catalog.toml token create arthur-notebook --profile arthur
-context-mcp --config /srv/context-mcp/catalog.toml token create arthur-desktop --profile arthur
+context-mcp --config /srv/context-mcp/catalog.toml personal create profile-example
+context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-notebook --profile profile-example
+context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-desktop --profile profile-example
 ```
 
 Cada perfil começa com [padrões de engenharia editáveis](../examples/personal-defaults.toml).
 Eles incluem legibilidade, verificação, configuração e arquitetura para Rust,
-TypeScript, Java, Python, Go e PowerShell. Use `personal create arthur --empty`
+TypeScript, Java, Python, Go e PowerShell. Use `personal create profile-example --empty`
 para começar com o perfil vazio. Preferências e aprendizados entram quando são
 gravados.
 
@@ -115,9 +115,9 @@ antes dos aprendizados, e entradas específicas aparecem antes das gerais
 dentro desses grupos.
 
 Para uma instalação no próprio computador, as operações administrativas
-usam `--config /caminho/catalog.toml personal --profile arthur`. Acrescente a
+usam `--config /caminho/catalog.toml personal --profile profile-example`. Acrescente a
 ação, como `list` ou `set`. Para carregar o perfil sem HTTP, configure
-`context-mcp --config /caminho/catalog.toml hook codex --profile arthur`
+`context-mcp --config /caminho/catalog.toml hook codex --profile profile-example`
 ou o comando equivalente do Cursor, conservando `--user` no hook de usuário
 do Cursor. O modo MCP stdio permanece disponível.
 

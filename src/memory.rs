@@ -69,7 +69,7 @@ pub fn record(
         .iter()
         .map(|input| capture(project, input))
         .collect::<Result<Vec<_>>>()?;
-    let detail = EventDetail {
+    let mut detail = EventDetail {
         kind: request.kind,
         supersedes: request.supersedes.clone(),
         summary: request.summary.clone(),
@@ -78,13 +78,23 @@ pub fn record(
         keywords: request.keywords.clone(),
         version: request.version.clone(),
         verification: request.verification.clone(),
+        body: None,
     };
-    let serialized = serde_json::to_string(&detail).map_err(|_| serialization_error())?;
+    let mut serialized = serde_json::to_string(&detail).map_err(|_| serialization_error())?;
     if serialized.len() > 5_000 {
         return Err(Error::invalid(
             "Combined entry fields exceed 5000 encoded bytes.",
         ));
     }
+
+    if let Some(body) = &request.body {
+        detail.body = Some(body.clone());
+        serialized = serde_json::to_string(&detail).map_err(|_| serialization_error())?;
+    }
+    let search_text = match &detail.body {
+        Some(body) => format!("{}\n{body}", detail.summary),
+        None => detail.summary.clone(),
+    };
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(output) = replay(&tx, &request, &request_hash)? {
@@ -127,6 +137,16 @@ pub fn record(
         }
     }
 
+    if request.kind == EventKind::Note
+        && let Some(current) = current_note_id(&tx, project, &investigation)?
+        && request.supersedes.as_ref() != Some(&current)
+    {
+        return Err(Error::new(
+            "PAGE_CHANGED",
+            "Open the current page and pass its entry_id as supersedes.",
+        ));
+    }
+
     let id = fresh_id();
     let (sequence, recorded_at) = tx.query_row(
         "INSERT INTO entries (id, project_id, investigation_id, idem_key, request_hash, kind, version, detail)
@@ -136,7 +156,7 @@ pub fn record(
     )?;
     tx.execute(
         "INSERT INTO entry_fts(rowid, question, answer, keywords, summary, verification) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![sequence, detail.question, detail.answer, detail.keywords.join("\n"), detail.summary, detail.verification],
+        params![sequence, detail.question, detail.answer, detail.keywords.join("\n"), search_text, detail.verification],
     )?;
 
     let mut evidence = Vec::new();
@@ -155,6 +175,7 @@ pub fn record(
     tx.commit()?;
     Ok(RecordOutput {
         project_id: project.id.clone(),
+        page_reference_id: page_reference(request.kind, &investigation),
         investigation_id: investigation,
         reference_id: format!("entry:{id}"),
         entry_id: id,
@@ -173,7 +194,7 @@ fn replay(
     let entry = conn.query_row(
         "SELECT seq, id, investigation_id, recorded_at, request_hash FROM entries WHERE project_id=?1 AND idem_key=?2",
         params![request.project_id, request.idempotency_key],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get(2)?, row.get(3)?, row.get::<_, String>(4)?)),
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get(3)?, row.get::<_, String>(4)?)),
     ).optional()?;
     let Some((sequence, id, investigation_id, recorded_at, original_hash)) = entry else {
         return Ok(None);
@@ -187,6 +208,7 @@ fn replay(
     let evidence = evidence_links(conn, &id)?;
     Ok(Some(RecordOutput {
         project_id: request.project_id.clone(),
+        page_reference_id: page_reference(request.kind, &investigation_id),
         investigation_id,
         reference_id: format!("entry:{id}"),
         entry_id: id,
@@ -200,6 +222,7 @@ fn replay(
 fn validate(request: &RecordRequest) -> Result<()> {
     check_text(&request.idempotency_key, 120, "idempotency_key")?;
     check_text(&request.summary, 1_400, "summary")?;
+    optional_text(&request.body, 64 * 1024, "body")?;
     optional_text(&request.question, 800, "question")?;
     optional_text(&request.answer, 1_000, "answer")?;
     optional_text(&request.verification, 800, "verification")?;
@@ -382,6 +405,48 @@ pub fn evidence_links(conn: &Connection, id: &str) -> Result<Vec<EvidenceLink>> 
         .collect())
 }
 
+pub fn page_reference(kind: EventKind, investigation: &str) -> Option<String> {
+    (kind == EventKind::Note).then(|| format!("page:{investigation}"))
+}
+
+pub fn current_note_id(
+    conn: &Connection,
+    project: &Project,
+    investigation: &str,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM entries WHERE investigation_id=?1 AND project_id=?2 AND kind='note'
+             ORDER BY seq DESC LIMIT 1",
+            params![investigation, project.id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub fn open_page(
+    conn: &Connection,
+    project: &Project,
+    reference: &str,
+    investigation: &str,
+    page: crate::model::Pagination,
+) -> Result<Page<OpenItem, OpenMeta>> {
+    validate_uuid(investigation)?;
+    let id = current_note_id(conn, project, investigation)?.ok_or_else(reference_missing)?;
+    open_entry(conn, project, reference, &id, page)
+}
+
+pub fn read_entry(conn: &Connection, project: &Project, id: &str) -> Result<Entry> {
+    validate_uuid(id)?;
+    conn.query_row(
+        &format!("SELECT {ENTRY_FIELDS} FROM entries e WHERE id=?1 AND project_id=?2"),
+        params![id, project.id],
+        Entry::map,
+    )
+    .optional()?
+    .ok_or_else(reference_missing)
+}
+
 pub fn open_entry(
     conn: &Connection,
     project: &Project,
@@ -389,15 +454,7 @@ pub fn open_entry(
     id: &str,
     page: crate::model::Pagination,
 ) -> Result<Page<OpenItem, OpenMeta>> {
-    validate_uuid(id)?;
-    let entry = conn
-        .query_row(
-            &format!("SELECT {ENTRY_FIELDS} FROM entries e WHERE id=?1 AND project_id=?2"),
-            params![id, project.id],
-            Entry::map,
-        )
-        .optional()?
-        .ok_or_else(reference_missing)?;
+    let mut entry = read_entry(conn, project, id)?;
     let evidence = snapshots(conn, id)?;
     let max_seq: i64 = conn.query_row(
         "SELECT max(seq) FROM entries WHERE investigation_id=?1",
@@ -410,31 +467,44 @@ pub fn open_entry(
         reference_id: reference.to_owned(),
         investigation_id: Some(entry.investigation.clone()),
     };
-    let header_items = 1 + evidence.len() as i64;
-    let mut items = Vec::new();
-    if window.offset == 0 {
-        let links = evidence
-            .iter()
-            .map(|(id, snapshot)| EvidenceLink {
-                reference_id: format!("evidence:{id}"),
-                purpose: snapshot.purpose,
-            })
-            .collect();
-        items.push(OpenItem::Entry {
-            entry_id: entry.id,
-            sequence: entry.sequence,
-            recorded_at: entry.timestamp,
-            detail: entry.detail,
-            evidence: links,
+    let body = entry.detail.body.take();
+    let links = evidence
+        .iter()
+        .map(|(id, snapshot)| EvidenceLink {
+            reference_id: format!("evidence:{id}"),
+            purpose: snapshot.purpose,
+        })
+        .collect();
+    let mut header = vec![OpenItem::Entry {
+        entry_id: entry.id,
+        sequence: entry.sequence,
+        recorded_at: entry.timestamp,
+        detail: entry.detail,
+        evidence: links,
+    }];
+    let mut remaining = body.as_deref().unwrap_or_default();
+    while !remaining.is_empty() {
+        // Keep each piece below the page budget even when JSON escapes its text.
+        let piece = prefix(remaining, 3_000);
+        header.push(OpenItem::NoteText {
+            text: piece.to_owned(),
         });
+        remaining = &remaining[piece.len()..];
     }
-    for (id, snapshot) in evidence
+    let evidence_offset = (window.offset - header.len() as i64).max(0) as usize;
+    let header_items = (header.len() + evidence.len()) as i64;
+    let mut items: Vec<_> = header
         .into_iter()
-        .skip((window.offset - 1).max(0) as usize)
-        .take(window.fetch() as usize - items.len())
-    {
-        items.push(open_snapshot(project, id, snapshot));
-    }
+        .skip(window.offset as usize)
+        .take(window.fetch() as usize)
+        .collect();
+    items.extend(
+        evidence
+            .into_iter()
+            .skip(evidence_offset)
+            .take(window.fetch() as usize - items.len())
+            .map(|(id, snapshot)| open_snapshot(project, id, snapshot)),
+    );
 
     let mut query = conn.prepare(&format!(
         "SELECT {ENTRY_FIELDS} FROM entries e WHERE investigation_id=?1 AND id<>?2 ORDER BY seq LIMIT ?3 OFFSET ?4"

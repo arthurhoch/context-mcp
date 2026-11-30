@@ -11,9 +11,9 @@ Use o mesmo formato nas três situações:
 
 ```toml
 [[business_rules]]
-id = "validar-destinatario"
+id = "validar-configuracao"
 version = "1"
-text = "Valide a existência do destinatário antes de iniciar a transferência."
+text = "Valide a configuração antes de iniciar o serviço."
 ```
 
 | Local da declaração | Alcance |
@@ -28,7 +28,7 @@ de regras e metadados para um projeto. Reinicie o processo compartilhado
 após editar ou publicar regras. As próximas chamadas recebem a versão nova,
 independentemente da indexação de arquivos. `shared_context` e os projetos
 relacionados continuam disponíveis na busca de documentação e investigações.
-[Demo global](../examples/demo/catalog.toml) · [Demo pública](../examples/demo/pw-utilitarios.toml) · [Demo de projeto](../examples/demo/pw-fixture.toml)
+[Demo global](../examples/demo/catalog.toml) · [Demo pública](../examples/demo/tools.toml) · [Demo de projeto](../examples/demo/sample-app.toml)
 
 As regras de negócio são publicadas pelo operador do catálogo.
 `record_context` continua registrando descobertas e decisões como memória
@@ -68,6 +68,16 @@ Em uma instalação local, o comando de cada hook pode usar
 Em uma automação, instale os mesmos hooks, o binário e as credenciais no
 ambiente que executa o agente. O projeto com hooks autorizados bloqueia o
 envio normal quando a consulta falha ou a tarefa está reservada.
+
+## Consulta e gravação de páginas
+
+Com um `project_id` definido e o servidor MCP conectado, o Codex recebe
+instruções no envio do prompt. O Cursor recebe as mesmas instruções na
+sessão e na regra gerada do projeto. Elas orientam o agente a buscar páginas
+relevantes ao começar e a gravar decisões, procedimentos e próximos passos
+antes de terminar uma etapa. O agente usa `record_context` para criar ou
+atualizar a página adequada ao assunto.
+[Exemplos das chamadas MCP](mcp.md#páginas-da-wiki)
 
 ## Coordenação automática de tarefas
 

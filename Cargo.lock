@@ -413,6 +413,7 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "axum-server",
+ "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
  "clap",

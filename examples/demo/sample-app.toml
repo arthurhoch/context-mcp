@@ -1,15 +1,15 @@
-id = "pw-fixture"
-description = "Projeto fictício de Perfect World para demonstrar o fluxo de investigação."
-related_projects = ["pw-utilitarios"]
+id = "sample-app"
+description = "Aplicação de exemplo com código, documentação e logs."
+related_projects = ["tools"]
 
 [[business_rules]]
-id = "destinatario-obrigatorio"
+id = "caminho-de-configuracao"
 version = "1"
-text = "No envio fictício de moedas, RecipientId é obrigatório e não pode estar em branco."
+text = "Valide o caminho de configuração antes de iniciar a aplicação."
 
 [[sources]]
 id = "scripts"
-root = "../pw-src"
+root = "../app-src"
 kind = "code"
 version = "fixture-v1"
 include = ["**/*.ps1"]

@@ -37,8 +37,9 @@ fn certificates(directory: &Path) -> Certificate {
     Certificate::from_der(ca.der().as_ref()).unwrap()
 }
 
-async fn start(config: &Path, directory: &Path) -> (Child, String) {
-    let mut child = tokio::process::Command::new(BINARY)
+async fn start(config: &Path, directory: &Path, wiki: bool) -> (Child, String) {
+    let mut command = tokio::process::Command::new(BINARY);
+    command
         .arg("--config")
         .arg(config)
         .args([
@@ -51,7 +52,11 @@ async fn start(config: &Path, directory: &Path) -> (Child, String) {
         ])
         .arg(directory.join("server.pem"))
         .arg("--key")
-        .arg(directory.join("server.key"))
+        .arg(directory.join("server.key"));
+    if wiki {
+        command.arg("--wiki");
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -116,7 +121,7 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
     assert!(created.status.success(), "{:?}", created.stderr);
     let config = demo.join("catalog.toml");
     let ca = certificates(root.path());
-    let (mut server, endpoint) = start(&config, root.path()).await;
+    let (mut server, endpoint) = start(&config, root.path(), false).await;
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -222,7 +227,7 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header(header::CONTENT_TYPE, "application/json")
         .bearer_auth(notebook_token)
-        .body(vec![b' '; 128 * 1024 + 1])
+        .body(vec![b' '; 160 * 1024 + 1])
         .send()
         .await
         .unwrap();
@@ -235,7 +240,7 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
             "tools/call",
             json!({
                 "name":"record_context","arguments":{
-                    "project_id":"pw-fixture","idempotency_key":"secret-filter",
+                    "project_id":"sample-app","idempotency_key":"secret-filter",
                     "kind":"observation","summary":format!("sample {}", notebook_token)
                 }
             }),
@@ -252,6 +257,26 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
     );
     assert!(!filtered.to_string().contains(notebook_token));
 
+    let saved = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({
+                "name":"record_context","arguments":{
+                    "project_id":"sample-app","idempotency_key":"max-size-note",
+                    "summary":"Large sample note", "body": "\"".repeat(64 * 1024)
+                }
+            }),
+        )
+        .bearer_auth(notebook_token)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert!(saved["structuredContent"]["page_reference_id"].is_string());
+
     let token_id = notebook["token_id"].as_str().unwrap();
     let revoked = cli(&config, &["token", "revoke", token_id]);
     assert!(revoked["revoked_at"].is_string());
@@ -262,9 +287,21 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
         .await
         .unwrap();
     assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
-    let search = result(request(&client, &endpoint, "tools/call", json!({
-        "name":"search_context","arguments":{"project_id":"pw-fixture","query":"PW-MOEDA-042"}
-    })).bearer_auth(desktop_token).send().await.unwrap()).await;
+    let search = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({
+                "name":"search_context","arguments":{"project_id":"sample-app","query":"CONFIG-001"}
+            }),
+        )
+        .bearer_auth(desktop_token)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
     assert!(
         !search["structuredContent"]["items"]
             .as_array()
@@ -273,7 +310,7 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
     );
 
     server.kill().await.unwrap();
-    let (mut restarted, endpoint) = start(&config, root.path()).await;
+    let (mut restarted, endpoint) = start(&config, root.path(), false).await;
     assert_eq!(
         request(&client, &endpoint, "tools/list", json!({}))
             .bearer_auth(notebook_token)
@@ -293,4 +330,202 @@ async fn https_authenticates_each_request_and_revokes_one_device_live() {
         StatusCode::OK
     );
     restarted.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
+    let root = tempfile::tempdir().unwrap();
+    let demo = root.path().join("demo");
+    let config = demo.join("catalog.toml");
+    assert!(
+        Command::new(BINARY)
+            .arg("demo")
+            .arg(&demo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let token = cli(&config, &["token", "create", "wiki-device"]);
+    let secret = token["token"].as_str().unwrap();
+    let ca = certificates(root.path());
+    let (mut server, endpoint) = start(&config, root.path(), true).await;
+    let base = endpoint.strip_suffix("/mcp").unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .add_root_certificate(ca)
+        .build()
+        .unwrap();
+
+    let challenge = client.get(format!("{base}/wiki/")).send().await.unwrap();
+    assert_eq!(challenge.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        challenge.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .starts_with("Basic")
+    );
+    let projects = client
+        .get(format!("{base}/wiki"))
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(projects.status(), StatusCode::OK);
+    assert!(
+        projects
+            .text()
+            .await
+            .unwrap()
+            .contains("href=\"/wiki/sample-app\"")
+    );
+    let invalid_agent_auth = request(&client, &endpoint, "tools/list", json!({}))
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_agent_auth.status(), StatusCode::UNAUTHORIZED);
+
+    let original = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({
+                "name":"record_context","arguments":{
+                    "project_id":"sample-app","idempotency_key":"site-note-v1",
+                    "summary":"Draft guide","body":"Previous instructions."
+                }
+            }),
+        )
+        .bearer_auth(secret)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let updated = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({
+                "name":"record_context","arguments":{
+                    "project_id":"sample-app","idempotency_key":"site-note-v2",
+                    "investigation_id":original["structuredContent"]["investigation_id"],
+                    "supersedes":original["structuredContent"]["entry_id"],
+                    "summary":"Build & release","body":"UniqueMarker\n<script>alert(1)</script>"
+                }
+            }),
+        )
+        .bearer_auth(secret)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let saved = &updated["structuredContent"];
+    let id = saved["investigation_id"].as_str().unwrap();
+    let related = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({"name":"record_context","arguments":{
+                "project_id":"tools","idempotency_key":"site-related",
+                "summary":"Related guide","body":"UniqueMarker"
+            }}),
+        )
+        .bearer_auth(secret)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let related_id = related["structuredContent"]["investigation_id"]
+        .as_str()
+        .unwrap();
+    let page_url = format!("{base}/wiki/sample-app/{id}");
+    let project = client
+        .get(format!("{base}/wiki/sample-app"))
+        .query(&[("q", "UniqueMarker")])
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(project.status(), StatusCode::OK);
+    let navigation = project.text().await.unwrap();
+    assert!(navigation.contains(&format!("/wiki/sample-app/{id}")));
+    assert!(navigation.contains("Build &amp; release"));
+    assert!(!navigation.contains("Draft guide"));
+    assert!(!navigation.contains("Related guide"));
+    let combined = client
+        .get(format!("{base}/wiki/sample-app"))
+        .query(&[("q", "UniqueMarker"), ("scope", "all")])
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        combined
+            .text()
+            .await
+            .unwrap()
+            .contains(&format!("/wiki/tools/{related_id}"))
+    );
+
+    let page = client
+        .get(&page_url)
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("default-src 'none'")
+    );
+    let markup = page.text().await.unwrap();
+    assert!(markup.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!markup.contains("<script>"));
+    let prior_id = original["structuredContent"]["entry_id"].as_str().unwrap();
+    let old_url = format!("{base}/wiki/sample-app/revision/{prior_id}");
+    assert!(markup.contains(&format!("/wiki/sample-app/revision/{prior_id}")));
+    let old = client
+        .get(old_url)
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert!(old.text().await.unwrap().contains("Previous instructions."));
+    let wrong = client
+        .get(format!("{base}/wiki/tools/{id}"))
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+    let denied = client
+        .post(&page_url)
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    cli(
+        &config,
+        &["token", "revoke", token["token_id"].as_str().unwrap()],
+    );
+    let revoked = client
+        .get(&page_url)
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    server.kill().await.unwrap();
 }

@@ -8,7 +8,7 @@ continua disponível com `context-mcp serve` por stdio.
 ```sh
 context-mcp --config /srv/context-mcp/catalog.toml token create notebook
 context-mcp --config /srv/context-mcp/catalog.toml serve-http \
-  --listen 127.0.0.1:8080 --host context.exemplo.com
+  --listen 127.0.0.1:8080 --host context.exemplo.com --wiki
 ```
 
 No bloco HTTPS do Nginx que usa a configuração do Certbot, encaminhe os
@@ -16,7 +16,7 @@ caminhos para o processo local. Preserve a autoridade e o cabeçalho
 de autenticação do cliente. [Nginx proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ```nginx
-location ~ ^/(mcp|agent-context|personal-memory)$ {
+location ~ ^/(mcp|agent-context|personal-memory|wiki(/.*)?)$ {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -30,6 +30,14 @@ O comando `token create` imprime o segredo na emissão. Use
 administrar os computadores. A revogação passa a valer na próxima requisição.
 Use `token create <dispositivo> --profile <perfil>` para ativar a
 [memória pessoal](memoria-pessoal.md) naquele computador.
+
+## Wiki no navegador
+
+`--wiki` habilita a navegação em `/wiki/`. Abra a URL HTTPS no navegador,
+informe `wiki` como usuário e o token revogável do dispositivo como senha.
+O site lista projetos, busca páginas e abre o texto e as revisões do
+mesmo SQLite usado pelas ferramentas MCP. Use os clientes MCP para criar e
+editar páginas. O modo stdio continua disponível.
 
 ## Clientes
 

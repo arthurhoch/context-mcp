@@ -1,5 +1,5 @@
-id = "pw-utilitarios"
-description = "Projeto fictício de utilitários de Perfect World."
+id = "tools"
+description = "Projeto de exemplo com guias de ferramentas compartilhadas."
 
 [[business_rules]]
 id = "correlacao-de-execucoes"

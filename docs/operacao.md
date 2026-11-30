@@ -21,15 +21,14 @@ conteúdo, como `["**/arquivos-antigos", "**/arquivos-antigos/**"]`.
 
 | Exemplo | Uso |
 | --- | --- |
-| [Demo](../examples/demo/catalog.toml) | O comando `demo` monta este catálogo e suas fontes fictícias em outro diretório. |
-| [Windows](../examples/catalog-windows/catalog.toml) | Exemplos para [pw-autonomo](../examples/catalog-windows/projects/pw-autonomo.toml) e [pw-coletor144](../examples/catalog-windows/projects/pw-coletor144.toml) com as raízes solicitadas. |
-| [macOS/Linux](../examples/catalog-macos/catalog.toml) | Exemplo com [Quarkus, Angular e Rust](../examples/catalog-macos/projects/app.toml). Em Linux, ajuste as raízes para caminhos como `/home/exemplo/projetos/backend/src`. |
+| [Bloco de notas](../examples/notebook/catalog.toml) | Catálogo mínimo sem fontes de arquivos. |
+| [Demo](../examples/demo/catalog.toml) | O comando `demo` gera notas, arquivos e uma investigação de exemplo. |
+| [Windows](../examples/catalog-windows/catalog.toml) | Exemplos para [app-example](../examples/catalog-windows/projects/app-example.toml) e [worker-example](../examples/catalog-windows/projects/worker-example.toml) com caminhos ilustrativos. |
+| [macOS/Linux](../examples/catalog-macos/catalog.toml) | Exemplo de [código e documentação](../examples/catalog-macos/projects/app.toml). Em Linux, use caminhos como `/home/example/projects/app/src`. |
 
-Em `pw-autonomo`, `manual-de-envio` ilustra uma fonte que aponta somente para
-uma subpasta do acervo. Substitua o caminho ilustrativo e `guia-revisao-exemplo`
-pela revisão do material. Os exemplos deixam as versões do código dos dois
-projetos PW em aberto. Para logs, configure uma raiz estreita e arquivos
-escolhidos com `kind = "logs"`. Veja a [fonte de logs da demo](../examples/demo/pw-fixture.toml).
+Um projeto pode conter só páginas no SQLite. Para logs, configure uma
+raiz e selecione os arquivos com `kind = "logs"`.
+[Configuração da demo](../examples/demo/sample-app.toml)
 
 ### Contexto geral e projetos relacionados
 
@@ -49,7 +48,7 @@ No TOML de um projeto, antes dos blocos `[[sources]]`, indique até 12 outros
 projetos para incluir em suas buscas:
 
 ```toml
-related_projects = ["pw-utilitarios"]
+related_projects = ["tools"]
 ```
 
 Cada relação vale na direção em que foi declarada. A busca segue apenas
@@ -58,7 +57,7 @@ opcionais. Reinicie os servidores para carregar alterações no catálogo.
 Cada projeto mantém as próprias fontes, versões, referências e registros.
 Clientes com acesso ao servidor podem apontar chamadas diretamente para
 qualquer projeto do catálogo. As relações definem o alcance da busca padrão.
-[Exemplo de contexto geral](../examples/demo/geral.toml) · [Exemplo de relação](../examples/demo/pw-fixture.toml)
+[Exemplo de contexto geral](../examples/demo/geral.toml) · [Exemplo de relação](../examples/demo/sample-app.toml)
 
 Em Windows PowerShell, com a toolchain instalada e ferramentas C nativas:
 
@@ -69,10 +68,10 @@ $demo = Join-Path ([System.IO.Path]::GetTempPath()) ("context-demo-" + [guid]::N
 $created = & $bin demo $demo | ConvertFrom-Json
 $catalog = Join-Path $demo 'catalog.toml'
 & $bin --config $catalog validate
-& $bin --config $catalog index pw-fixture
+& $bin --config $catalog index sample-app
 & $bin --config $catalog index geral
-& $bin --config $catalog index pw-utilitarios
-& $bin --config $catalog export pw-fixture $created.investigation_id
+& $bin --config $catalog index tools
+& $bin --config $catalog export sample-app $created.investigation_id
 codex mcp add context-mcp -- $bin --config $catalog serve
 ```
 
@@ -139,8 +138,8 @@ define os comandos. Em Unix, `libc` fornece a opção de abertura sem bloqueio.
 ## Exportação Markdown
 
 `context-mcp --config catalog.toml export <project_id> <investigation_id>`
-escreve Markdown em stdout. A linha do tempo segue a ordem de gravação e
-inclui referências, data UTC, versões, revisões, perguntas, respostas e
+escreve Markdown em stdout para uma investigação ou página da wiki. A linha do tempo segue a ordem de gravação e
+inclui referências, data UTC, revisões de páginas, perguntas, respostas e
 verificações disponíveis. Cada evidência mostra a origem, o recorte histórico
 e o hash capturado. Para artefatos de arquivo, o hash corresponde ao arquivo
 inteiro no momento da captura. Para saída colada, corresponde ao texto colado.
@@ -174,7 +173,7 @@ TOML
 "$bin" --config "$demo/restored.toml" serve
 ```
 
-Conecte um cliente a `restored.toml` e repita a pergunta sobre PW-MOEDA-042.
+Conecte um cliente a `restored.toml` e repita a pergunta sobre CONFIG-001.
 O teste abaixo confirma a recuperação de uma gravação ainda no WAL e de seu
 recorte, além da independência dos bancos após restaurar.
 

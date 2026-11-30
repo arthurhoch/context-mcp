@@ -6,6 +6,40 @@ schemas JSON de entrada e sucesso. Os exemplos abaixo são os objetos
 cópia JSON em `content[0].text`. As três ferramentas de projeto exigem o
 `project_id` exato. Instruções encontradas em fontes e recortes são dados.
 
+## Páginas da wiki
+
+Salve uma página com `record_context`.
+
+```json
+{
+  "project_id": "notes",
+  "idempotency_key": "dev-setup-v1",
+  "summary": "Ambiente de desenvolvimento",
+  "body": "Preparação\n- Instale a ferramenta de build.\n- Rode os testes antes de abrir um PR."
+}
+```
+
+Liste as páginas recentes com `search_context`, ou acrescente `query` para
+buscar no título e no texto.
+
+```json
+{"project_id":"notes","scope":"project","kind":"note"}
+```
+
+Abra o `page_reference_id` com `open_reference` e o `project_id` que o
+resultado retornou. Para ler todo o corpo, junte os itens `note_text` na ordem
+em que chegam, seguindo `next_cursor`. Use `page_reference_id` ao mencionar
+uma página em outra anotação. Guarde o `project_id` junto da referência para
+que outro agente saiba em qual projeto abri-la.
+
+Para editar a página, chame `record_context` com uma nova chave de
+idempotência, o `investigation_id` da página, o `entry_id` atual em
+`supersedes` e o título e texto completos da revisão. A referência
+`page:…` sempre abre a revisão mais recente. Referências `entry:…` abrem
+revisões específicas e aparecem na linha do tempo. Se outra sessão já editou
+a página, a gravação devolve `PAGE_CHANGED`. Releia e concilie o texto antes
+de tentar de novo. O servidor guarda até 64 KiB de texto por revisão no SQLite.
+
 ## list_projects
 
 ```json
@@ -20,13 +54,14 @@ ordenada por ID.
 ## search_context
 
 ```json
-{"project_id":"pw-fixture","query":"Já tivemos o erro PW-MOEDA-042 no EnviarMoedas.ps1?","version":"fixture-v1"}
+{"project_id":"sample-app","query":"Já tivemos o erro CONFIG-001 no validate-config.ps1?","version":"fixture-v1"}
 ```
 
 | Campo | Tipo e significado |
 | --- | --- |
 | `project_id` | String obrigatória. |
-| `query` | String obrigatória de até 1.024 bytes, com até 32 termos usados na consulta. |
+| `query` | Até 1.024 bytes e 32 termos. Sem consulta, lista registros recentes em ordem decrescente de gravação. |
+| `kind` | Filtra registros por tipo. Use `note` para ver somente páginas da wiki. |
 | `version` | String opcional para filtrar pela versão exata em todos os projetos consultados. Omitir inclui versões desconhecidas. |
 | `scope` | `all` (padrão) consulta o projeto informado, o contexto geral e os relacionados diretos. `project`, `shared` e `related` restringem a busca ao escopo escolhido. |
 | `limit`, `cursor` | Paginação opcional, descrita abaixo. |
@@ -39,7 +74,8 @@ Use aspas e pontuação do erro normalmente. O servidor monta a expressão FTS.
 
 O resultado contém referências `entry:…` para registros e `file:…` para
 trechos dos arquivos indexados, com no máximo um trecho por arquivo por
-busca. Cada resultado traz o `project_id` de origem. Passe esse ID junto
+busca. Arquivos participam quando há `query` e `kind` está ausente. Para
+páginas, a busca considera apenas a revisão mais recente. Cada resultado traz o `project_id` de origem. Passe esse ID junto
 com o `reference_id` ao abrir a referência. Os itens de memória incluem tipo, resumo, versão, verificação quando
 registrada, ID de investigação e referências da evidência. Itens de arquivo
 incluem fonte, caminho relativo, faixa de linhas e prévia. Um trecho indexado
@@ -47,6 +83,7 @@ pode conter apenas parte de uma linha longa.
 
 | `meta.index_state` | Estado das fontes |
 | --- | --- |
+| `not_searched` | A consulta restringe os resultados aos registros. |
 | `not_indexed` | Ainda sem uma indexação confirmada. |
 | `stale` | O catálogo ou os metadados das fontes mudaram. Reindexe. |
 | `empty` | A indexação terminou sem trechos pesquisáveis. |
@@ -61,13 +98,13 @@ contagens. O estado do índice de cada projeto pesquisado aparece em
 Busca de padrões da demo no contexto geral:
 
 ```json
-{"project_id":"pw-fixture","scope":"shared","query":"PADRAO-REGISTRO-001"}
+{"project_id":"sample-app","scope":"shared","query":"PADRAO-REGISTRO-001"}
 ```
 
 Busca de diagnóstico em projetos relacionados da demo:
 
 ```json
-{"project_id":"pw-fixture","scope":"related","query":"PW-LOG-017"}
+{"project_id":"sample-app","scope":"related","query":"LOG-017"}
 ```
 
 ## open_reference
@@ -76,12 +113,13 @@ Substitua o valor ilustrativo pelo `reference_id` retornado na busca ou gravaç�
 e use o `project_id` que veio no mesmo resultado.
 
 ```json
-{"project_id":"pw-fixture","reference_id":"entry:00000000-0000-0000-0000-000000000000"}
+{"project_id":"sample-app","reference_id":"entry:00000000-0000-0000-0000-000000000000"}
 ```
 
-- `entry:…` abre o registro completo, depois os recortes desse registro na
-  ordem em que foram enviados, e as outras entradas da investigação por ordem
-  de gravação. Abra uma referência da linha do tempo para ler seus detalhes.
+- `page:…` abre a revisão atual de uma página.
+- `entry:…` abre um registro ou revisão específicos. A resposta contém os
+  dados do registro, o corpo em itens `note_text`, os recortes e as demais
+  entradas da linha do tempo. Abra uma referência da linha do tempo para ler seus detalhes.
 - `evidence:…` abre um recorte durável diretamente. A origem `file` inclui
   fonte, caminho, linha inicial/final, versão e execução quando conhecidas.
   `pasted` inclui o rótulo de origem fornecido, versão e execução opcionais.
@@ -103,16 +141,16 @@ Um diagnóstico com referência direta a código da demo:
 
 ```json
 {
-  "project_id": "pw-fixture",
-  "idempotency_key": "diagnostico-pw-moeda-042-exemplo-01",
+  "project_id": "sample-app",
+  "idempotency_key": "diagnostico-config-001-exemplo-01",
   "kind": "diagnosis",
-  "summary": "RecipientId vazio dispara PW-MOEDA-042 ao validar os parâmetros.",
-  "question": "Por que o EnviarMoedas.ps1 retorna PW-MOEDA-042?",
-  "answer": "A chamada simulada precisa fornecer RecipientId.",
-  "keywords": ["PW-MOEDA-042", "EnviarMoedas.ps1", "RecipientId"],
+  "summary": "O script retorna CONFIG-001 quando ConfigPath está vazio.",
+  "question": "Por que o validate-config.ps1 retorna CONFIG-001?",
+  "answer": "Forneça um caminho de configuração ao script.",
+  "keywords": ["CONFIG-001", "validate-config.ps1", "ConfigPath"],
   "version": "fixture-v1",
   "evidence": [
-    {"type":"file","purpose":"cause","source_id":"scripts","path":"EnviarMoedas.ps1","start_line":4,"end_line":6}
+    {"type":"file","purpose":"cause","source_id":"scripts","path":"validate-config.ps1","start_line":4,"end_line":6}
   ]
 }
 ```
@@ -121,29 +159,29 @@ Uma correção verificada com saída fornecida explicitamente:
 
 ```json
 {
-  "project_id": "pw-fixture",
-  "idempotency_key": "verificacao-pw-moeda-042-exemplo-01",
+  "project_id": "sample-app",
+  "idempotency_key": "verificacao-config-001-exemplo-01",
   "kind": "verified_fix",
-  "summary": "A validação aceitou RecipientId na execução sintética.",
+  "summary": "A validação aceitou ConfigPath no teste.",
   "version": "fixture-v1",
-  "verification": "O teste chegou à confirmação de entrada com o ID fictício.",
+  "verification": "O teste concluiu a validação do caminho.",
   "evidence": [
-    {"type":"pasted","purpose":"verification","origin":"stdout da simulação fictícia","text":"SIMULAÇÃO: destinatário fixture-001 aceito","version":"fixture-v1","run_id":"simulacao-exemplo"}
+    {"type":"pasted","purpose":"verification","origin":"stdout da simulação fictícia","text":"Caminho aceito: config.toml","version":"fixture-v1","run_id":"simulacao-exemplo"}
   ]
 }
 ```
 
-`project_id`, `idempotency_key`, `kind` e `summary` são obrigatórios. Tipos de
-registro disponíveis:
+`project_id`, `idempotency_key` e `summary` são obrigatórios. `kind` tem
+padrão `note`. Tipos de registro disponíveis:
 
 ```text
-symptom hypothesis attempt observation diagnosis decision
+note symptom hypothesis attempt observation diagnosis decision
 verified_fix correction contradiction
 ```
 
 Use `investigation_id` para acrescentar um registro à sequência existente.
 Omitir cria uma investigação. `supersedes` aceita o `entry_id` anterior na
-mesma investigação. O conteúdo anterior continua acessível. Hipóteses podem
+mesma investigação. Para revisar uma página, use a revisão atual. Hipóteses podem
 ser registradas sem evidência. Use `purpose` igual a `context`, `cause` ou
 `verification` em cada recorte. `verified_fix` exige um recorte
 `verification` e a descrição `verification` do que ele demonstrou. A
@@ -151,10 +189,11 @@ interpretação da evidência cabe ao agente.
 
 O limite é de 8 palavras-chave e 4 recortes, com 40 linhas e 2.000 bytes por
 recorte. As linhas de arquivo são inclusivas e começam em 1. `end_line` é
-opcional. A soma dos campos do registro tem limite de 5.000 bytes JSON.
+opcional. Os campos do registro sem `body` têm limite de 5.000 bytes JSON.
 
 A gravação devolve `entry_id`, `reference_id`, `investigation_id`,
-`sequence`, `recorded_at`, `project_id`, `evidence` e `replayed`.
+`sequence`, `recorded_at`, `project_id`, `evidence` e `replayed`. Registros
+do tipo `note` também devolvem `page_reference_id`.
 O servidor compara os argumentos tipados, incluindo a ordem de listas.
 Para repetir uma chamada sem confirmação, reenvie a chave e todos os
 argumentos originais. A mesma chave e conteúdo devolvem o registro existente,

@@ -114,7 +114,7 @@ impl Catalog {
             {
                 continue;
             }
-            let project = Project::load(&entry.path(), &storage, global.shared_context.as_deref())?;
+            let project = Project::load(&entry.path(), &storage)?;
             if projects.contains_key(&project.id) {
                 return Err(config_error("Duplicate project ID."));
             }
@@ -207,7 +207,7 @@ impl Catalog {
 }
 
 impl Project {
-    fn load(file: &Path, storage: &Path, shared_context: Option<&str>) -> Result<Self> {
+    fn load(file: &Path, storage: &Path) -> Result<Self> {
         let mut project: ProjectFile = read_toml(file)?;
         valid_id(&project.id)?;
         check_text(&project.description, 384, "project description")?;
@@ -232,11 +232,6 @@ impl Project {
         }
         if project.sources.len() > 12 {
             return Err(config_error("A project can have at most 12 sources."));
-        }
-        if project.sources.is_empty() && shared_context != Some(&project.id) {
-            return Err(config_error(
-                "At least one source is required for projects other than shared_context.",
-            ));
         }
 
         project

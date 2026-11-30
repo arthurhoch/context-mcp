@@ -106,7 +106,7 @@ conferir o certificado e a autenticação de outro computador, execute
 bem-sucedida sem token retorna HTTP 401.
 
 O endpoint aceita clientes sem cabeçalho `Origin`, valida `Host` e limita
-cada corpo a 128 KiB. O transporte é sem sessão MCP persistente, com
+cada corpo a 160 KiB. O transporte é sem sessão MCP persistente, com
 autorização por requisição. [Especificação Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
 
 ## Conectar o Codex e o Cursor

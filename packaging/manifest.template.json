@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "context-mcp",
-  "description": "Search project memory and open investigation evidence from your local Context MCP catalog.",
+  "description": "Read and edit wiki pages and search project memory in your local Context MCP catalog.",
   "author": {
     "name": "Arthur Hoch",
     "url": "https://github.com/arthurhoch"

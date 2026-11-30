@@ -18,6 +18,7 @@ mod search;
 mod source;
 mod storage;
 mod tokens;
+mod wiki;
 
 use std::{
     io,

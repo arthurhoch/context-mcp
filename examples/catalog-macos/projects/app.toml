@@ -1,20 +1,14 @@
-id = "app-exemplo"
-description = "Backend Quarkus, frontend Angular e biblioteca Rust."
+id = "app-example"
+description = "Código e documentação de uma aplicação."
 
 [[sources]]
-id = "backend"
-root = "/Users/exemplo/projetos/backend/src"
+id = "code"
+root = "/Users/example/projects/app/src"
 kind = "code"
-include = ["**/*.java", "**/*.properties"]
+include = ["**/*"]
 
 [[sources]]
-id = "frontend"
-root = "/Users/exemplo/projetos/frontend/src"
-kind = "code"
-include = ["**/*.ts", "**/*.html", "**/*.scss"]
-
-[[sources]]
-id = "biblioteca"
-root = "/Users/exemplo/projetos/biblioteca/src"
-kind = "code"
-include = ["**/*.rs"]
+id = "docs"
+root = "/Users/example/projects/app/docs"
+kind = "docs"
+include = ["**/*.md", "**/*.txt"]

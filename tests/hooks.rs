@@ -125,18 +125,24 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
     ).unwrap();
     drop(database);
 
-    cli(&config, &["personal", "create", "arthur"]);
+    cli(&config, &["personal", "create", "profile-example"]);
     cli(&config, &["personal", "create", "other", "--empty"]);
     let notebook = cli(
         &config,
-        &["token", "create", "notebook", "--profile", "arthur"],
+        &[
+            "token",
+            "create",
+            "notebook",
+            "--profile",
+            "profile-example",
+        ],
     );
     let desktop = cli(
         &config,
-        &["token", "create", "desktop", "--profile", "arthur"],
+        &["token", "create", "desktop", "--profile", "profile-example"],
     );
     let other = cli(&config, &["token", "create", "other", "--profile", "other"]);
-    assert_eq!(notebook["profile_id"], "arthur");
+    assert_eq!(notebook["profile_id"], "profile-example");
     let notebook_token = notebook["token"].as_str().unwrap();
     let desktop_token = desktop["token"].as_str().unwrap();
     let other_token = other["token"].as_str().unwrap();
@@ -185,7 +191,7 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
             "verificar-fixture",
             "minimum_requirement",
             Some("rust"),
-            Some("pw-fixture"),
+            Some("sample-app"),
             "exigência privada da fixture",
         ),
     ] {
@@ -224,7 +230,7 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
         let response = client
             .post(url)
             .bearer_auth(other_token)
-            .json(&json!({"action": action, "profile_id": "arthur"}))
+            .json(&json!({"action": action, "profile_id": "profile-example"}))
             .send()
             .await
             .unwrap();
@@ -233,7 +239,7 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
     let previous = client
         .post(&agent_url)
         .bearer_auth(&legacy)
-        .json(&json!({"action":"load","project_id":"pw-fixture"}))
+        .json(&json!({"action":"load","project_id":"sample-app"}))
         .send()
         .await
         .unwrap()
@@ -273,10 +279,10 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
     assert!(!text.contains("exigência privada da fixture"));
     assert!(text.contains("validacao-da-entrada"));
 
-    let local = workspace(root.path(), "fixture", "pw-fixture");
+    let local = workspace(root.path(), "fixture", "sample-app");
     fs::write(
         local.join(".context-mcp.toml"),
-        "project_id='pw-fixture'\nlanguages=['rust']\n",
+        "project_id='sample-app'\nlanguages=['rust']\n",
     )
     .unwrap();
     let mut start = cursor("sessionStart", "");
@@ -292,10 +298,11 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
     let text = started["additional_context"].as_str().unwrap();
     assert!(text.contains(private_note));
     assert!(text.contains("exigência privada da fixture"));
-    assert!(text.contains("destinatario-obrigatorio"));
+    assert!(text.contains("caminho-de-configuracao"));
     let generated =
         fs::read_to_string(local.join(".cursor/rules/context-mcp.generated.mdc")).unwrap();
-    assert!(generated.contains("destinatario-obrigatorio"));
+    assert!(generated.contains("caminho-de-configuracao"));
+    assert!(generated.contains("search_context") && generated.contains("record_context"));
     assert!(!generated.contains(private_note));
     assert!(!generated.contains("exigência privada da fixture"));
 
@@ -386,7 +393,7 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
     );
     let config = demo.join("catalog.toml");
     let other = workspace(root.path(), "other", "geral");
-    let local = workspace(root.path(), "fixture", "pw-fixture");
+    let local = workspace(root.path(), "fixture", "sample-app");
     let refused = Command::new(BIN)
         .arg("--config")
         .arg(&config)
@@ -411,7 +418,7 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let status = client
         .post(agent_endpoint)
-        .json(&json!({"project_id":"pw-fixture","action":"load"}))
+        .json(&json!({"project_id":"sample-app","action":"load"}))
         .send()
         .await
         .unwrap()
@@ -438,16 +445,17 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
         "codex",
         &endpoint,
         codex_token,
-        codex("UserPromptSubmit", "[task:PW-9] revisar envio"),
+        codex("UserPromptSubmit", "[task:APP-9] revisar configuração"),
     )
     .await;
     let text = loaded["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(text.contains("pw-fixture"));
+    assert!(text.contains("sample-app"));
     assert!(text.contains("validacao-da-entrada"));
     assert!(text.contains("correlacao-de-execucoes | v2"));
-    assert!(text.contains("destinatario-obrigatorio"));
+    assert!(text.contains("caminho-de-configuracao"));
+    assert!(text.contains("search_context") && text.contains("record_context"));
     assert!(!text.contains(codex_token));
 
     let start = hook(
@@ -460,13 +468,13 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
     .await;
     let text = start["additional_context"].as_str().unwrap();
     assert!(text.contains("validacao-da-entrada") && text.contains("correlacao-de-execucoes"));
-    assert!(!text.contains("destinatario-obrigatorio"));
+    assert!(!text.contains("caminho-de-configuracao"));
     let judged = hook(
         &other,
         "cursor",
         &endpoint,
         cursor_token,
-        cursor("beforeSubmitPrompt", "[task:pw-9] tarefa de outro projeto"),
+        cursor("beforeSubmitPrompt", "[task:app-9] tarefa de outro projeto"),
     )
     .await;
     assert_eq!(judged["continue"], true);
@@ -476,7 +484,7 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
         "cursor",
         &endpoint,
         cursor_token,
-        cursor("beforeSubmitPrompt", "[task:pw-9] conferir o mesmo ticket"),
+        cursor("beforeSubmitPrompt", "[task:app-9] conferir o mesmo ticket"),
     )
     .await;
     assert_eq!(blocked["continue"], false);
@@ -488,14 +496,15 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
         "cursor",
         &endpoint,
         cursor_token,
-        cursor("beforeSubmitPrompt", "[task:pw-9] conferir o mesmo ticket"),
+        cursor("beforeSubmitPrompt", "[task:app-9] conferir o mesmo ticket"),
     )
     .await;
     assert_eq!(accepted["continue"], true);
     let cache = local.join(".cursor/rules/context-mcp.generated.mdc");
     let generated = fs::read_to_string(&cache).unwrap();
     assert!(generated.starts_with("---\nalwaysApply: true\n---\n"));
-    assert!(generated.contains("destinatario-obrigatorio"));
+    assert!(generated.contains("caminho-de-configuracao"));
+    assert!(generated.contains("search_context") && generated.contains("record_context"));
 
     hook(
         &local,

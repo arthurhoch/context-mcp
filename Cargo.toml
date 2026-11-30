@@ -3,7 +3,7 @@ name = "context-mcp"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Searchable project memory, investigation evidence, and private profiles for coding agents"
+description = "Self-hosted wiki and project memory for AI agents"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/arthurhoch/context-mcp"
@@ -12,6 +12,7 @@ keywords = ["mcp", "sqlite", "coding-agents", "project-memory"]
 [dependencies]
 axum = "0.8"
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+base64 = "0.23"
 cap-fs-ext = "4"
 cap-std = "4"
 clap = { version = "4", features = ["derive"] }

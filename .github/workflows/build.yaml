@@ -73,7 +73,7 @@ jobs:
           "$BINARY" --version
           "$BINARY" demo "$demo_parent/demo"
           "$BINARY" --config "$demo_parent/demo/catalog.toml" validate
-          "$BINARY" --config "$demo_parent/demo/catalog.toml" index pw-fixture
+          "$BINARY" --config "$demo_parent/demo/catalog.toml" index sample-app
           test -s "$demo_parent/demo/investigacao.md"
           if [[ "$RUNNER_OS" == Windows ]]; then
             export PACKAGE_DIR="$package"
