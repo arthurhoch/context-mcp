@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Searchable project memory, investigation evidence, and private profiles for coding agents"
+license = "MIT"
 readme = "README.md"
 repository = "https://github.com/arthurhoch/context-mcp"
 keywords = ["mcp", "sqlite", "coding-agents", "project-memory"]

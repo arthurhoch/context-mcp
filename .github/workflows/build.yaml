@@ -67,7 +67,7 @@ jobs:
         run: |
           package="dist/context-mcp-$PLATFORM"
           mkdir -p "$package"
-          cp "$BINARY" README.md AGENTS.md CHANGELOG.md PRIVACY.md "$package/"
+          cp "$BINARY" README.md LICENSE AGENTS.md CHANGELOG.md PRIVACY.md "$package/"
           cp -R docs examples .agents "$package/"
           demo_parent="$(mktemp -d)"
           "$BINARY" --version

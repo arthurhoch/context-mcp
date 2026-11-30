@@ -4,9 +4,12 @@
 
 [![Latest release](https://img.shields.io/github/v/release/arthurhoch/context-mcp)](https://github.com/arthurhoch/context-mcp/releases/latest)
 [![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main&event=push)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
+[![License](https://img.shields.io/github/license/arthurhoch/context-mcp)](LICENSE)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-context--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
 
-[M8ven public assessment](https://m8ven.ai/check?q=arthurhoch%2Fcontext-mcp)
+[![M8ven Score](https://m8ven.ai/badge/mcp/arthurhoch-context-mcp-jdvfxv?v=5db06a82aa8317971885dca1e97e6ad3)](https://m8ven.ai/mcp/arthurhoch-context-mcp-jdvfxv?s=readme)
+[![Context MCP on Glama](https://glama.ai/mcp/servers/arthurhoch/context-mcp/badges/score.svg)](https://glama.ai/mcp/servers/arthurhoch/context-mcp)
+[![Context MCP on mcprush](https://mcprush.com/badge/arthurhoch-context-mcp/score.svg)](https://mcprush.com/to/arthurhoch-context-mcp?ref=badge)
 
 Context MCP is a Rust server that gives coding agents searchable project memory.
 Find an earlier investigation by error, symptom, or filename, open the evidence,
