@@ -46,9 +46,10 @@ Use o caminho absoluto do binário se o editor não o encontrar no PATH.
 | Codex | `$CODEX_HOME/hooks.json` (por padrão `~/.codex/hooks.json`) | [hooks.json do Codex](../examples/agent-project/.codex/hooks.json) |
 | Cursor | `~/.cursor/hooks.json` | [hooks.json do Cursor com `--user`](../examples/agent-user/cursor-hooks.json) |
 
-No Codex, revise e autorize o hook em `/hooks`. Ele consulta o perfil a cada
-prompt. No Cursor desktop, a consulta privada ocorre ao abrir uma conversa,
-pelo evento assíncrono `sessionStart`. Abra um chat novo para carregar
+No Codex, revise e autorize o hook em `/hooks`. O modelo consulta o perfil a
+cada prompt e após a compactação da conversa. No Cursor desktop, a consulta
+privada ocorre ao abrir uma conversa, pelo evento assíncrono `sessionStart`.
+Abra um chat novo para carregar
 alterações no perfil. Dentro de um chat aberto, peça ao agente para consultar
 `context-mcp personal list` se precisar da versão atual. O Cursor não aguarda
 o `sessionStart` para enviar o primeiro prompt. [Hooks do Codex](https://learn.chatgpt.com/docs/hooks) · [Hooks do Cursor](https://cursor.com/docs/hooks#sessionstart)

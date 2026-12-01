@@ -54,13 +54,16 @@ Em uma instalação local, o comando de cada hook pode usar
 `context-mcp --config /caminho/catalog.toml hook codex` ou `hook cursor`.
 
 - **Codex.** Autorize os hooks do repositório. `UserPromptSubmit` consulta e
-  injeta as regras em cada envio. `Stop` libera a reserva do turno.
+  injeta as regras em cada envio. O modelo de configuração carrega as regras,
+  as instruções da wiki e o perfil vinculado novamente no `SessionStart` após
+  compactar a conversa. `Stop` libera a reserva do turno.
   [Hooks do Codex](https://learn.chatgpt.com/docs/hooks)
 - **Cursor.** Abra o repositório como workspace confiável. `sessionStart`
   entrega contexto quando disponível. Antes de cada prompt, `beforeSubmitPrompt`
   atualiza o arquivo local `.cursor/rules/context-mcp.generated.mdc` com
-  `alwaysApply: true`. O AGENTS.md orienta a leitura desse arquivo caso ele
-  ainda não apareça no contexto. `stop` ou `sessionEnd` libera a reserva.
+  `alwaysApply: true` quando as regras mudam. O AGENTS.md orienta a leitura
+  desse arquivo caso ele ainda não apareça no contexto. `stop` ou `sessionEnd`
+  libera a reserva.
   Adicione `/.cursor/rules/context-mcp.generated.mdc` ao `.gitignore` do
   repositório consumidor.
   [Hooks do Cursor](https://cursor.com/docs/hooks) · [Regras do Cursor](https://cursor.com/docs/rules)
@@ -73,10 +76,12 @@ envio normal quando a consulta falha ou a tarefa está reservada.
 
 Com um `project_id` definido e o servidor MCP conectado, o Codex recebe
 instruções no envio do prompt. O Cursor recebe as mesmas instruções na
-sessão e na regra gerada do projeto. Elas orientam o agente a buscar páginas
-relevantes ao começar e a gravar decisões, procedimentos e próximos passos
-antes de terminar uma etapa. O agente usa `record_context` para criar ou
-atualizar a página adequada ao assunto.
+sessão e na regra gerada do projeto. Para retomar sem um assunto definido, o
+fluxo começa pelas páginas recentes do projeto. Se houver um ticket, o agente
+busca pelo ID e o inclui nos termos da anotação. Para ler a página atual,
+o agente usa a referência estável e pode pular o histórico. O agente usa
+`record_context` para guardar decisões, procedimentos e próximos passos e
+reabre a página se outra sessão tiver revisado o texto durante a edição.
 [Exemplos das chamadas MCP](mcp.md#páginas-da-wiki)
 
 ## Coordenação automática de tarefas

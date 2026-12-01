@@ -4,7 +4,7 @@ use std::{
     fs,
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use reqwest::StatusCode;
@@ -285,6 +285,21 @@ async fn personal_memory_follows_the_profile_without_leaking_into_project_contex
         "project_id='sample-app'\nlanguages=['rust']\n",
     )
     .unwrap();
+    let resumed = hook(
+        &local,
+        "codex",
+        &endpoint,
+        desktop_token,
+        json!({"hook_event_name":"SessionStart","session_id":"codex-session","source":"compact"}),
+    )
+    .await;
+    let restored = &resumed["hookSpecificOutput"];
+    assert_eq!(restored["hookEventName"], "SessionStart");
+    let text = restored["additionalContext"].as_str().unwrap();
+    assert!(text.contains(private_note));
+    assert!(text.contains("caminho-de-configuracao"));
+    assert!(text.contains("include_timeline=false"));
+
     let mut start = cursor("sessionStart", "");
     start["workspace_roots"] = json!([&local]);
     let started = run_hook(
@@ -505,6 +520,24 @@ async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
     assert!(generated.starts_with("---\nalwaysApply: true\n---\n"));
     assert!(generated.contains("caminho-de-configuracao"));
     assert!(generated.contains("search_context") && generated.contains("record_context"));
+
+    let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&cache)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+    let repeated = hook(
+        &local,
+        "cursor",
+        &endpoint,
+        cursor_token,
+        cursor("beforeSubmitPrompt", "[task:app-9] conferir o mesmo ticket"),
+    )
+    .await;
+    assert_eq!(repeated["continue"], true);
+    assert_eq!(fs::metadata(&cache).unwrap().modified().unwrap(), old_mtime);
 
     hook(
         &local,

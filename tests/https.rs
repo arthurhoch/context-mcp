@@ -457,6 +457,8 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
     let navigation = project.text().await.unwrap();
     assert!(navigation.contains(&format!("/wiki/sample-app/{id}")));
     assert!(navigation.contains("Build &amp; release"));
+    assert!(navigation.contains("&lt;script&gt;"));
+    assert!(!navigation.contains("<script>"));
     assert!(!navigation.contains("Draft guide"));
     assert!(!navigation.contains("Related guide"));
     let combined = client
@@ -491,16 +493,25 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
     let markup = page.text().await.unwrap();
     assert!(markup.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!markup.contains("<script>"));
+    assert!(markup.contains(&format!(
+        "<code>page:{id}</code> in <code>sample-app</code>"
+    )));
     let prior_id = original["structuredContent"]["entry_id"].as_str().unwrap();
     let old_url = format!("{base}/wiki/sample-app/revision/{prior_id}");
     assert!(markup.contains(&format!("/wiki/sample-app/revision/{prior_id}")));
     let old = client
-        .get(old_url)
+        .get(&old_url)
+        .query(&[("before", "1")])
         .basic_auth("wiki", Some(secret))
         .send()
         .await
         .unwrap();
-    assert!(old.text().await.unwrap().contains("Previous instructions."));
+    let old_markup = old.text().await.unwrap();
+    assert!(old_markup.contains("Previous instructions."));
+    assert!(old_markup.contains(&format!("<code>entry:{prior_id}</code>")));
+    assert!(old_markup.contains(&format!(
+        "href=\"/wiki/sample-app/revision/{prior_id}\">Latest revisions"
+    )));
     let wrong = client
         .get(format!("{base}/wiki/tools/{id}"))
         .basic_auth("wiki", Some(secret))
@@ -508,6 +519,7 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
         .await
         .unwrap();
     assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+    assert!(wrong.text().await.unwrap().contains("Browse projects"));
     let denied = client
         .post(&page_url)
         .basic_auth("wiki", Some(secret))
@@ -527,5 +539,88 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
         .await
         .unwrap();
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    server.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn html_wiki_keeps_search_filters_when_a_write_invalidates_pagination() {
+    let root = tempfile::tempdir().unwrap();
+    let demo = root.path().join("demo");
+    let config = demo.join("catalog.toml");
+    assert!(
+        Command::new(BINARY)
+            .arg("demo")
+            .arg(&demo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let token = cli(&config, &["token", "create", "wiki-pagination"]);
+    let secret = token["token"].as_str().unwrap();
+    let ca = certificates(root.path());
+    let (mut server, endpoint) = start(&config, root.path(), true).await;
+    let base = endpoint.strip_suffix("/mcp").unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .add_root_certificate(ca)
+        .build()
+        .unwrap();
+    let project_url = format!("{base}/wiki/sample-app");
+
+    let write_note = async |number| {
+        let response = result(
+            request(
+                &client,
+                &endpoint,
+                "tools/call",
+                json!({"name":"record_context","arguments":{
+                    "project_id":"tools","idempotency_key":format!("wiki-note-{number}"),
+                    "summary":format!("PaginationMarker step {number}"),
+                    "body":"Synthetic page used to cross a pagination boundary."
+                }}),
+            )
+            .bearer_auth(secret)
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(response["isError"], false, "{response}");
+    };
+    for number in 0..13 {
+        write_note(number).await;
+    }
+
+    let response = client
+        .get(&project_url)
+        .query(&[("q", "PaginationMarker"), ("scope", "all")])
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let first_page = response.text().await.unwrap();
+    let (_, cursor) = first_page.split_once("name=\"cursor\" value=\"").unwrap();
+    let (cursor, _) = cursor.split_once('"').unwrap();
+    write_note(13).await;
+
+    let response = client
+        .get(&project_url)
+        .query(&[
+            ("q", "PaginationMarker"),
+            ("scope", "all"),
+            ("cursor", cursor),
+        ])
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let markup = response.text().await.unwrap();
+    assert!(markup.contains("Showing the first page again"));
+    assert!(markup.contains("value=\"PaginationMarker\""));
+    assert!(markup.contains("value=\"all\" checked"));
+    assert!(markup.contains("PaginationMarker step 13</a>"));
     server.kill().await.unwrap();
 }

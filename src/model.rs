@@ -43,6 +43,8 @@ pub struct OpenRequest {
     pub project_id: String,
     /// A reference returned by search_context, record_context or open_reference.
     pub reference_id: String,
+    /// Set to false to read a page or entry without the other revisions. Default true.
+    pub include_timeline: Option<bool>,
     #[serde(flatten)]
     pub page: Pagination,
 }
@@ -279,6 +281,9 @@ pub enum SearchHit {
         page_reference_id: Option<String>,
         kind: EventKind,
         summary: String,
+        /// Plain-text excerpt for a matching wiki page.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
         version: Option<String>,
         verification: Option<String>,
         recorded_at: String,

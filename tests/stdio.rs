@@ -398,7 +398,7 @@ async fn wiki_pages_are_searchable_and_keep_their_revisions() {
                 "open_reference",
                 json!({
                     "project_id":"notes","reference_id":original["page_reference_id"],
-                    "cursor":cursor
+                    "cursor":cursor,"include_timeline":false
                 }),
             )
             .await;
@@ -415,6 +415,21 @@ async fn wiki_pages_are_searchable_and_keep_their_revisions() {
         }
     }
     assert_eq!(recovered, body);
+
+    let limited_read = |reference: &Value| {
+        json!({
+            "project_id":"notes", "reference_id":reference,
+            "include_timeline":false, "limit":1
+        })
+    };
+    let first = client
+        .ok(
+            "open_reference",
+            limited_read(&original["page_reference_id"]),
+        )
+        .await;
+    let original_cursor = &first["next_cursor"];
+    assert!(original_cursor.is_string());
 
     let revision = client
         .ok(
@@ -439,6 +454,33 @@ async fn wiki_pages_are_searchable_and_keep_their_revisions() {
         current["items"][2]["reference_id"],
         original["reference_id"]
     );
+    client
+        .error(
+            "open_reference",
+            json!({
+                "project_id":"notes", "reference_id":revision["page_reference_id"],
+                "include_timeline":false, "cursor":original_cursor
+            }),
+            "INVALID_CURSOR",
+        )
+        .await;
+    let succinct = client
+        .ok(
+            "open_reference",
+            limited_read(&revision["page_reference_id"]),
+        )
+        .await;
+    let body_page = client
+        .ok(
+            "open_reference",
+            json!({
+                "project_id":"notes", "reference_id":revision["page_reference_id"],
+                "include_timeline":false, "limit":1, "cursor":succinct["next_cursor"]
+            }),
+        )
+        .await;
+    assert_eq!(body_page["items"], json!([current["items"][1]]));
+    assert_eq!(body_page["truncated"], false);
     let previous = client
         .ok("open_reference", read("notes", &original["reference_id"]))
         .await;
@@ -546,6 +588,48 @@ async fn markdown_exports_saved_timeline_versions_and_evidence() {
     assert!(!wrong_project.status.success());
     assert!(wrong_project.stdout.is_empty());
     assert!(String::from_utf8_lossy(&wrong_project.stderr).contains("INVESTIGATION_NOT_FOUND"));
+    client.close().await;
+}
+
+#[tokio::test]
+async fn wiki_search_previews_match_text_without_including_file_hits() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.source("guide.md"),
+        "O processo UsaMarcador precisa de revisão.",
+    )
+    .unwrap();
+    fixture.index();
+    let mut client = Client::start(&fixture.config).await;
+    let body = format!(
+        "{}O processo UsaMarcador inclui uma verificação após a publicação.",
+        "Descrição anterior do procedimento. ".repeat(40),
+    );
+    let saved = client
+        .ok(
+            "record_context",
+            json!({"project_id":"primary","idempotency_key":"wiki-preview", "summary":"Revisão da publicação", "body":body}),
+        )
+        .await;
+    let matched = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","kind":"note","query":"UsaMarcador"}),
+        )
+        .await;
+    assert_eq!(items(&matched).len(), 1);
+    let hit = &items(&matched)[0];
+    assert_eq!(hit["page_reference_id"], saved["page_reference_id"]);
+    let preview = hit["preview"].as_str().unwrap();
+    assert!(preview.contains("UsaMarcador"), "{preview}");
+    assert!(preview.len() <= 360);
+    let recent = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","kind":"note"}),
+        )
+        .await;
+    assert!(items(&recent)[0].get("preview").is_none());
     client.close().await;
 }
 

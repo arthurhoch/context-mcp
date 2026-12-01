@@ -1,5 +1,5 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use crate::{
@@ -34,24 +34,39 @@ pub struct Entry {
 impl Entry {
     // Queries selecting this type use the same order as ENTRY_FIELDS.
     pub fn map(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        let detail: String = row.get(4)?;
         Ok(Self {
             sequence: row.get(0)?,
             id: row.get(1)?,
             investigation: row.get(2)?,
             timestamp: row.get(3)?,
-            detail: serde_json::from_str(&detail).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    4,
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            })?,
+            detail: stored_json(row, 4)?,
         })
     }
 }
 
 pub const ENTRY_FIELDS: &str = "e.seq, e.id, e.investigation_id, e.recorded_at, e.detail";
+
+#[derive(Deserialize)]
+pub(crate) struct EntrySummary {
+    pub kind: EventKind,
+    pub summary: String,
+    pub version: Option<String>,
+    pub verification: Option<String>,
+}
+
+pub(crate) fn stored_json<T: DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+) -> rusqlite::Result<T> {
+    let text = row.get_ref(column)?.as_str()?;
+    serde_json::from_str(text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
 
 pub fn record(
     conn: &mut Connection,
@@ -388,21 +403,21 @@ pub fn snapshots(conn: &Connection, id: &str) -> Result<Vec<(String, Snapshot)>>
 }
 
 fn read_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Snapshot)> {
-    let snapshot: String = row.get(1)?;
-    let snapshot = serde_json::from_str(&snapshot).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
-    })?;
-    Ok((row.get(0)?, snapshot))
+    Ok((row.get(0)?, stored_json(row, 1)?))
 }
 
 pub fn evidence_links(conn: &Connection, id: &str) -> Result<Vec<EvidenceLink>> {
-    Ok(snapshots(conn, id)?
-        .into_iter()
-        .map(|(id, evidence)| EvidenceLink {
+    let mut query = conn.prepare(
+        "SELECT id, snapshot -> '$.purpose' FROM evidence WHERE entry_id=?1 ORDER BY ordinal",
+    )?;
+    let links = query.query_map([id], |row| {
+        let id: String = row.get(0)?;
+        Ok(EvidenceLink {
             reference_id: format!("evidence:{id}"),
-            purpose: evidence.purpose,
+            purpose: stored_json(row, 1)?,
         })
-        .collect())
+    })?;
+    Ok(links.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn page_reference(kind: EventKind, investigation: &str) -> Option<String> {
@@ -430,10 +445,11 @@ pub fn open_page(
     reference: &str,
     investigation: &str,
     page: crate::model::Pagination,
+    include_timeline: bool,
 ) -> Result<Page<OpenItem, OpenMeta>> {
     validate_uuid(investigation)?;
     let id = current_note_id(conn, project, investigation)?.ok_or_else(reference_missing)?;
-    open_entry(conn, project, reference, &id, page)
+    open_entry(conn, project, reference, &id, page, include_timeline)
 }
 
 pub fn read_entry(conn: &Connection, project: &Project, id: &str) -> Result<Entry> {
@@ -453,84 +469,105 @@ pub fn open_entry(
     reference: &str,
     id: &str,
     page: crate::model::Pagination,
+    include_timeline: bool,
 ) -> Result<Page<OpenItem, OpenMeta>> {
     let mut entry = read_entry(conn, project, id)?;
-    let evidence = snapshots(conn, id)?;
-    let max_seq: i64 = conn.query_row(
-        "SELECT max(seq) FROM entries WHERE investigation_id=?1",
-        [&entry.investigation],
-        |row| row.get(0),
-    )?;
-    let window = Window::new(page, &(&project.id, &reference, max_seq))?;
+    let window = if include_timeline {
+        let max_seq: i64 = conn.query_row(
+            "SELECT max(seq) FROM entries WHERE investigation_id=?1",
+            [&entry.investigation],
+            |row| row.get(0),
+        )?;
+        Window::new(page, &(&project.id, reference, max_seq))?
+    } else {
+        Window::new(page, &(&project.id, reference, entry.sequence, false))?
+    };
     let meta = OpenMeta {
         project_id: project.id.clone(),
         reference_id: reference.to_owned(),
         investigation_id: Some(entry.investigation.clone()),
     };
+    let evidence = snapshots(conn, id)?;
     let body = entry.detail.body.take();
-    let links = evidence
-        .iter()
-        .map(|(id, snapshot)| EvidenceLink {
-            reference_id: format!("evidence:{id}"),
-            purpose: snapshot.purpose,
-        })
-        .collect();
-    let mut header = vec![OpenItem::Entry {
-        entry_id: entry.id,
-        sequence: entry.sequence,
-        recorded_at: entry.timestamp,
-        detail: entry.detail,
-        evidence: links,
-    }];
-    let mut remaining = body.as_deref().unwrap_or_default();
-    while !remaining.is_empty() {
-        // Keep each piece below the page budget even when JSON escapes its text.
-        let piece = prefix(remaining, 3_000);
-        header.push(OpenItem::NoteText {
-            text: piece.to_owned(),
+    let chunks = note_chunks(body.as_deref().unwrap_or_default());
+    let text_end = 1 + chunks.clone().count();
+    let offset = window.offset as usize;
+    let fetch = window.fetch() as usize;
+    let mut items = Vec::new();
+    if offset == 0 {
+        let links = evidence
+            .iter()
+            .map(|(id, snapshot)| EvidenceLink {
+                reference_id: format!("evidence:{id}"),
+                purpose: snapshot.purpose,
+            })
+            .collect();
+        items.push(OpenItem::Entry {
+            entry_id: entry.id,
+            sequence: entry.sequence,
+            recorded_at: entry.timestamp,
+            detail: entry.detail,
+            evidence: links,
         });
-        remaining = &remaining[piece.len()..];
     }
-    let evidence_offset = (window.offset - header.len() as i64).max(0) as usize;
-    let header_items = (header.len() + evidence.len()) as i64;
-    let mut items: Vec<_> = header
-        .into_iter()
-        .skip(window.offset as usize)
-        .take(window.fetch() as usize)
-        .collect();
+    let evidence_end = text_end + evidence.len();
+    items.extend(
+        chunks
+            .skip(offset.saturating_sub(1))
+            .take(fetch - items.len())
+            .map(|text| OpenItem::NoteText {
+                text: text.to_owned(),
+            }),
+    );
     items.extend(
         evidence
             .into_iter()
-            .skip(evidence_offset)
-            .take(window.fetch() as usize - items.len())
+            .skip(offset.saturating_sub(text_end))
+            .take(fetch - items.len())
             .map(|(id, snapshot)| open_snapshot(project, id, snapshot)),
     );
 
-    let mut query = conn.prepare(&format!(
-        "SELECT {ENTRY_FIELDS} FROM entries e WHERE investigation_id=?1 AND id<>?2 ORDER BY seq LIMIT ?3 OFFSET ?4"
-    ))?;
-    let timeline = query.query_map(
-        params![
-            entry.investigation,
-            id,
-            window.fetch() - items.len() as i64,
-            (window.offset - header_items).max(0),
-        ],
-        Entry::map,
-    )?;
-    for earlier in timeline {
-        let earlier = earlier?;
-        items.push(OpenItem::TimelineEntry {
-            reference_id: format!("entry:{}", earlier.id),
-            sequence: earlier.sequence,
-            recorded_at: earlier.timestamp,
-            kind: earlier.detail.kind,
-            summary: prefix(&earlier.detail.summary, 450).to_owned(),
-            version: earlier.detail.version,
-            verified: earlier.detail.verification.is_some(),
-        });
+    if include_timeline && items.len() < fetch {
+        let mut query = conn.prepare(
+            "SELECT id, seq, recorded_at, detail
+             FROM entries WHERE investigation_id=?1 AND id<>?2 ORDER BY seq LIMIT ?3 OFFSET ?4",
+        )?;
+        let timeline = query.query_map(
+            params![
+                entry.investigation,
+                id,
+                (fetch - items.len()) as i64,
+                offset.saturating_sub(evidence_end) as i64,
+            ],
+            |row| {
+                let id: String = row.get(0)?;
+                let detail: EntrySummary = stored_json(row, 3)?;
+                Ok(OpenItem::TimelineEntry {
+                    reference_id: format!("entry:{id}"),
+                    sequence: row.get(1)?,
+                    recorded_at: row.get(2)?,
+                    kind: detail.kind,
+                    summary: prefix(&detail.summary, 450).to_owned(),
+                    version: detail.version,
+                    verified: detail.verification.is_some(),
+                })
+            },
+        )?;
+        items.extend(timeline.collect::<rusqlite::Result<Vec<_>>>()?);
     }
     window.page(meta, items)
+}
+
+fn note_chunks(mut text: &str) -> impl Iterator<Item = &str> + Clone {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        // JSON can escape the text, so each piece needs headroom below the page budget.
+        let piece = prefix(text, 3_000);
+        text = &text[piece.len()..];
+        Some(piece)
+    })
 }
 
 pub fn open_evidence(

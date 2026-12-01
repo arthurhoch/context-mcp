@@ -36,8 +36,9 @@ Use `token create <dispositivo> --profile <perfil>` para ativar a
 `--wiki` habilita a navegação em `/wiki/`. Abra a URL HTTPS no navegador,
 informe `wiki` como usuário e o token revogável do dispositivo como senha.
 O site lista projetos, busca páginas e abre o texto e as revisões do
-mesmo SQLite usado pelas ferramentas MCP. Use os clientes MCP para criar e
-editar páginas. O modo stdio continua disponível.
+mesmo SQLite usado pelas ferramentas MCP. Para pedir à IA que abra uma página
+ou revisão específica, use o projeto e a referência MCP exibidos no cabeçalho.
+Use os clientes MCP para criar e editar páginas. O modo stdio continua disponível.
 
 ## Clientes
 

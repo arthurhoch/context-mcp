@@ -1,5 +1,18 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^compact$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "context-mcp hook codex",
+            "timeout": 12,
+            "additionalContextLimit": 0
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [

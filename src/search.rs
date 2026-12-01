@@ -7,7 +7,7 @@ use crate::{
     config::{Catalog, Project},
     error::{Error, Result},
     index::manifest,
-    memory::{ENTRY_FIELDS, Entry, evidence_links, page_reference},
+    memory::{EntrySummary, evidence_links, page_reference, stored_json},
     model::{IndexState, ProjectIndex, SearchHit, SearchMeta, SearchRequest, SearchScope},
     page::{Page, Window, serialization_error},
     policy::{check_text, prefix},
@@ -38,16 +38,19 @@ const MATCHES: &str = "
                bm25(file_fts, 4.0, 1.0) AS score
         FROM file_fts JOIN indexed_chunks c ON c.id=file_fts.rowid JOIN indexed_files f ON f.id=c.file_id
         JOIN search_projects p ON p.project_id=f.project_id
-        WHERE p.include_files AND file_fts MATCH ?1 AND (?4 IS NULL OR f.version=?4)
+        WHERE ?10 AND p.include_files AND file_fts MATCH ?1 AND (?4 IS NULL OR f.version=?4)
     ),
     ranked_chunks AS (
         SELECT *,
             CASE
                 WHEN lower(path)=?5 OR substr(lower(path), -length(?5)-1)='/' || ?5 THEN 46
+                WHEN ?1=?2 THEN 32
                 WHEN id IN (SELECT rowid FROM file_fts WHERE file_fts MATCH ?2) THEN 32
                 ELSE 0
             END
-            + CASE WHEN id IN (SELECT rowid FROM file_fts WHERE file_fts MATCH ?8) THEN 4 ELSE 0 END AS relevance
+            + CASE WHEN ?1=?8 THEN 4
+                   WHEN id IN (SELECT rowid FROM file_fts WHERE file_fts MATCH ?8) THEN 4
+                   ELSE 0 END AS relevance
         FROM matching_chunks
     ),
     one_chunk_per_file AS (
@@ -56,8 +59,12 @@ const MATCHES: &str = "
     ),
     matches AS (
         SELECT 1 AS entry, id, project_id, scope_order, score,
-            CASE WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?2) THEN 32 ELSE 0 END
-            + CASE WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?8) THEN 4 ELSE 0 END
+            CASE WHEN ?1=?2 THEN 32
+                 WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?2) THEN 32
+                 ELSE 0 END
+            + CASE WHEN ?1=?8 THEN 4
+                   WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?8) THEN 4
+                   ELSE 0 END
             + CASE kind
                 WHEN 'verified_fix' THEN 26
                 WHEN 'diagnosis' THEN 24
@@ -82,6 +89,20 @@ const RECENT_ENTRIES: &str = "
             AND newer.kind='note' AND newer.seq>e.seq
       ))
     ORDER BY e.seq DESC LIMIT ?4 OFFSET ?5";
+
+const ENTRY_HIT: &str = "
+    SELECT e.id, e.investigation_id, e.recorded_at, e.detail,
+           CASE WHEN e.kind='note' AND ?2 IS NOT NULL THEN (
+               SELECT snippet(entry_fts, 3, '', '', ' … ', 24)
+               FROM entry_fts WHERE rowid=e.seq AND entry_fts MATCH ?2
+           ) END
+    FROM entries e WHERE e.seq=?1";
+
+const FILE_HIT: &str = "
+    SELECT f.source_id, f.path, f.version, c.start_line, c.end_line,
+           snippet(file_fts, 1, '', '', ' … ', 35)
+    FROM indexed_chunks c JOIN indexed_files f ON f.id=c.file_id JOIN file_fts ON file_fts.rowid=c.id
+    WHERE c.id=?1 AND file_fts MATCH ?2";
 
 #[derive(Serialize)]
 struct SearchTarget<'a> {
@@ -142,6 +163,9 @@ pub fn search(
             include_files: matches!(target.index_state, IndexState::Ready),
         })
         .collect();
+    // The FTS table can be the outer loop of the file join. Guard the whole
+    // branch so searches restricted to entries avoid scanning file matches.
+    let include_files = targets.iter().any(|target| target.include_files);
     let targets = serde_json::to_string(&targets).map_err(|_| serialization_error())?;
     let window = Window::new(
         request.page,
@@ -186,7 +210,8 @@ pub fn search(
                     window.fetch(),
                     window.offset,
                     phrase,
-                    kind
+                    kind,
+                    include_files,
                 ],
                 read_match,
             )?
@@ -204,50 +229,63 @@ pub fn search(
     };
 
     let mut result = Vec::new();
-    let mut entries = conn.prepare(&format!(
-        "SELECT {ENTRY_FIELDS} FROM entries e WHERE seq=?1"
-    ))?;
-    let mut files = conn.prepare(
-        "SELECT f.source_id, f.path, f.version, c.start_line, c.end_line,
-                snippet(file_fts, 1, '', '', ' … ', 35)
-         FROM indexed_chunks c JOIN indexed_files f ON f.id=c.file_id JOIN file_fts ON file_fts.rowid=c.id
-         WHERE c.id=?1 AND file_fts MATCH ?2",
-    )?;
     let match_expression = terms.as_ref().map(|(any, _, _)| any);
     for hit in matches {
         let (entry, id, project_id) = hit?;
         let hit = if entry {
-            let entry = entries.query_row([id], Entry::map)?;
+            let (entry_id, investigation_id, recorded_at, detail, excerpt) = conn
+                .prepare_cached(ENTRY_HIT)?
+                .query_row(params![id, match_expression], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get(2)?,
+                        stored_json::<EntrySummary>(row, 3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                })?;
+            let preview = excerpt.and_then(|excerpt| note_preview(&excerpt, &detail.summary));
             SearchHit::Entry {
                 project_id,
-                reference_id: format!("entry:{}", entry.id),
-                page_reference_id: page_reference(entry.detail.kind, &entry.investigation),
-                investigation_id: entry.investigation,
-                kind: entry.detail.kind,
-                summary: entry.detail.summary,
-                version: entry.detail.version,
-                verification: entry.detail.verification,
-                recorded_at: entry.timestamp,
-                evidence: evidence_links(conn, &entry.id)?,
+                reference_id: format!("entry:{entry_id}"),
+                page_reference_id: page_reference(detail.kind, &investigation_id),
+                investigation_id,
+                kind: detail.kind,
+                summary: detail.summary,
+                preview,
+                version: detail.version,
+                verification: detail.verification,
+                recorded_at,
+                evidence: evidence_links(conn, &entry_id)?,
             }
         } else {
-            files.query_row(params![id, match_expression], |row| {
-                let body = row.get_ref(5)?.as_str()?;
-                Ok(SearchHit::IndexedFile {
-                    project_id,
-                    reference_id: format!("file:{id}"),
-                    source_id: row.get(0)?,
-                    path: row.get(1)?,
-                    version: row.get(2)?,
-                    start_line: row.get(3)?,
-                    end_line: row.get(4)?,
-                    preview: prefix(body, 440).to_owned(),
-                })
-            })?
+            conn.prepare_cached(FILE_HIT)?
+                .query_row(params![id, match_expression], |row| {
+                    let body = row.get_ref(5)?.as_str()?;
+                    Ok(SearchHit::IndexedFile {
+                        project_id,
+                        reference_id: format!("file:{id}"),
+                        source_id: row.get(0)?,
+                        path: row.get(1)?,
+                        version: row.get(2)?,
+                        start_line: row.get(3)?,
+                        end_line: row.get(4)?,
+                        preview: prefix(body, 440).to_owned(),
+                    })
+                })?
         };
         result.push(hit);
     }
     window.page(meta, result)
+}
+
+fn note_preview(excerpt: &str, title: &str) -> Option<String> {
+    let preview = excerpt
+        .strip_prefix(title)
+        .and_then(|suffix| suffix.strip_prefix('\n'))
+        .unwrap_or(excerpt)
+        .trim();
+    (!preview.is_empty() && preview != title).then(|| prefix(preview, 360).to_owned())
 }
 
 fn search_projects<'a>(

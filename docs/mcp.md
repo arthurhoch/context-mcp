@@ -27,10 +27,10 @@ buscar no título e no texto.
 ```
 
 Abra o `page_reference_id` com `open_reference` e o `project_id` que o
-resultado retornou. Para ler todo o corpo, junte os itens `note_text` na ordem
-em que chegam, seguindo `next_cursor`. Use `page_reference_id` ao mencionar
-uma página em outra anotação. Guarde o `project_id` junto da referência para
-que outro agente saiba em qual projeto abri-la.
+resultado retornou. Para ler o texto com os recortes da revisão atual, use
+`include_timeline: false`. Junte os itens `note_text` na ordem em que chegam,
+seguindo `next_cursor`. Use `page_reference_id` e `project_id` ao mencionar
+uma página em outra anotação.
 
 Para editar a página, chame `record_context` com uma nova chave de
 idempotência, o `investigation_id` da página, o `entry_id` atual em
@@ -75,11 +75,13 @@ Use aspas e pontuação do erro normalmente. O servidor monta a expressão FTS.
 O resultado contém referências `entry:…` para registros e `file:…` para
 trechos dos arquivos indexados, com no máximo um trecho por arquivo por
 busca. Arquivos participam quando há `query` e `kind` está ausente. Para
-páginas, a busca considera apenas a revisão mais recente. Cada resultado traz o `project_id` de origem. Passe esse ID junto
-com o `reference_id` ao abrir a referência. Os itens de memória incluem tipo, resumo, versão, verificação quando
-registrada, ID de investigação e referências da evidência. Itens de arquivo
-incluem fonte, caminho relativo, faixa de linhas e prévia. Um trecho indexado
-pode conter apenas parte de uma linha longa.
+páginas, a busca considera apenas a revisão mais recente. Cada resultado
+traz o `project_id` de origem. Passe esse ID junto com o `reference_id` ao
+abrir a referência. Os itens de memória incluem tipo, resumo, versão,
+verificação quando registrada, ID de investigação e referências da evidência.
+Uma busca textual pode incluir até 360 bytes UTF-8 de prévia da página em
+`preview`. Itens de arquivo incluem fonte, caminho relativo, faixa de linhas
+e prévia. Um trecho indexado pode conter apenas parte de uma linha longa.
 
 | `meta.index_state` | Estado das fontes |
 | --- | --- |
@@ -113,7 +115,7 @@ Substitua o valor ilustrativo pelo `reference_id` retornado na busca ou gravaç�
 e use o `project_id` que veio no mesmo resultado.
 
 ```json
-{"project_id":"sample-app","reference_id":"entry:00000000-0000-0000-0000-000000000000"}
+{"project_id":"sample-app","reference_id":"entry:00000000-0000-0000-0000-000000000000","include_timeline":false}
 ```
 
 - `page:…` abre a revisão atual de uma página.
@@ -126,6 +128,10 @@ e use o `project_id` que veio no mesmo resultado.
 - `file:…` abre o trecho do índice. Se a reindexação substituir ou remover a
   entrada do índice, execute uma busca atual. Use `record_context` com
   `evidence` para guardar um recorte durável.
+
+`include_timeline` é opcional e tem padrão `true` para `page:…` e `entry:…`.
+Com `false`, a resposta contém os dados, o texto e os recortes da revisão
+aberta. Preserve esse parâmetro ao continuar a leitura com `next_cursor`.
 
 A resposta tem `meta.project_id`, `meta.reference_id` e
 `meta.investigation_id` quando aplicável. O item de evidência inclui

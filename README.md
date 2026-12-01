@@ -23,8 +23,9 @@ on the machine running the server.
 
 ## Start a notebook
 
-Use a [build from this checkout](#build-from-source) for the notebook and
-browser wiki. Release archives come with instructions for their version.
+For the notebook and browser wiki, use a [build from this checkout](#build-from-source)
+or [download a CI package from `main`](docs/releases.md#use-a-package-from-main).
+Release archives come with instructions for their version.
 
 Copy [examples/notebook](examples/notebook) to a permanent directory and
 point your MCP client at its `catalog.toml`. The catalog has a `notes`

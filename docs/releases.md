@@ -10,6 +10,21 @@ The release workflow validates the version tag, tests the packages, and publishe
 checksum for each bundle. The final job verifies and publishes the manifest to
 the [MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp).
 
+## Use a package from `main`
+
+After a successful [CI run](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain),
+download the artifact for your VPS. Use `context-mcp-linux-x64` for `x86_64`
+or `context-mcp-linux-arm64` for `aarch64`, as reported by `uname -m`.
+For example, download the x64 artifact with the run ID from the Actions URL.
+
+```sh
+gh run download RUN_ID --repo arthurhoch/context-mcp --name context-mcp-linux-x64
+tar -xzf context-mcp-linux-x64.tar.gz
+```
+
+The CI builds these binaries in release mode. Artifacts are available for
+14 days. Follow the [VPS setup guide](proxy.md) to configure the server.
+
 ## Verify a download
 
 Download the archive or bundle and `SHA256SUMS` from the

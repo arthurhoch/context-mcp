@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::StatusCode,
-    response::Html,
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use rusqlite::{Connection, params};
@@ -27,7 +27,21 @@ struct Wiki {
     slots: Arc<Semaphore>,
 }
 
-type PageResponse = std::result::Result<Html<String>, StatusCode>;
+type PageResponse = std::result::Result<Html<String>, PageError>;
+
+struct PageError(StatusCode);
+
+impl IntoResponse for PageError {
+    fn into_response(self) -> Response {
+        let title = match self.0 {
+            StatusCode::NOT_FOUND => "Page or project not found",
+            StatusCode::BAD_REQUEST => "Invalid wiki request",
+            _ => "Wiki temporarily unavailable",
+        };
+        let content = format!("<h1>{title}</h1><p><a href=\"/wiki/\">Browse projects</a></p>");
+        (self.0, Html(document(title, &content))).into_response()
+    }
+}
 
 pub fn router(catalog: Arc<Catalog>) -> Router {
     Router::new()
@@ -51,7 +65,7 @@ impl Wiki {
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            .map_err(|_| PageError(StatusCode::SERVICE_UNAVAILABLE))?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let project = self.catalog.project(&project_id)?;
@@ -60,12 +74,17 @@ impl Wiki {
             render(&view, &self.catalog, project)
         })
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| PageError(StatusCode::SERVICE_UNAVAILABLE))?
         .map(Html)
-        .map_err(|error| match error.code {
-            "REFERENCE_NOT_FOUND" | "PROJECT_NOT_FOUND" => StatusCode::NOT_FOUND,
-            "CONTENT_FILTERED" | "INVALID_ARGUMENT" | "INVALID_CURSOR" => StatusCode::BAD_REQUEST,
-            _ => StatusCode::SERVICE_UNAVAILABLE,
+        .map_err(|error| {
+            PageError(match error.code {
+                "REFERENCE_NOT_FOUND" | "PROJECT_NOT_FOUND" => StatusCode::NOT_FOUND,
+                "CONTENT_FILTERED"
+                | "INVALID_ARGUMENT"
+                | "INVALID_CURSOR"
+                | "SHARED_CONTEXT_NOT_CONFIGURED" => StatusCode::BAD_REQUEST,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            })
         })
     }
 }
@@ -94,27 +113,33 @@ struct SearchForm {
 async fn space(
     State(wiki): State<Arc<Wiki>>,
     Path(project_id): Path<String>,
-    Query(form): Query<SearchForm>,
+    form: std::result::Result<Query<SearchForm>, QueryRejection>,
 ) -> PageResponse {
+    let Query(form) = form.map_err(|_| PageError(StatusCode::BAD_REQUEST))?;
     wiki.read(project_id, move |conn, catalog, project| {
         let query = form.q.as_deref().map(str::trim).unwrap_or_default();
         let scope = form.scope.unwrap_or(SearchScope::Project);
-        let result = search::search(
-            conn,
-            catalog,
-            project,
-            SearchRequest {
-                project_id: project.id.clone(),
-                query: (!query.is_empty()).then(|| query.to_owned()),
-                kind: Some(EventKind::Note),
-                scope,
-                version: None,
-                page: Pagination {
-                    limit: None,
-                    cursor: form.cursor,
+        let search_page = |cursor| {
+            search::search(
+                conn,
+                catalog,
+                project,
+                SearchRequest {
+                    project_id: project.id.clone(),
+                    query: (!query.is_empty()).then(|| query.to_owned()),
+                    kind: Some(EventKind::Note),
+                    scope,
+                    version: None,
+                    page: Pagination { limit: None, cursor },
                 },
-            },
-        )?;
+            )
+        };
+        // A write can invalidate the continuation while the visitor reads a result.
+        let (result, restarted) = match search_page(form.cursor) {
+            Ok(result) => (result, false),
+            Err(error) if error.code == "INVALID_CURSOR" => (search_page(None)?, true),
+            Err(error) => return Err(error),
+        };
         let project_id = &project.id;
         let query = escape(query);
         let checked = if matches!(scope, SearchScope::All) { " checked" } else { "" };
@@ -126,19 +151,33 @@ async fn space(
 <label><input type=\"checkbox\" name=\"scope\" value=\"all\"{checked}> Include shared and related projects</label></form>",
             escape(&project.description)
         );
+        if restarted {
+            content.push_str("<p role=\"status\">Results changed. Showing the first page again.</p>");
+        }
         if result.items.is_empty() {
-            content.push_str("<p>No pages found.</p>");
+            if query.is_empty() {
+                content.push_str("<p>No pages found.</p>");
+            } else {
+                content.push_str(&format!(
+                    "<p>No pages match this search. <a href=\"/wiki/{project_id}\">Browse recent pages</a></p>"
+                ));
+            }
         } else {
             content.push_str("<ul>");
             for hit in result.items {
                 if let SearchHit::Entry {
-                    project_id: owner, investigation_id, summary, recorded_at, ..
+                    project_id: owner, investigation_id, summary, recorded_at, preview, ..
                 } = hit {
+                    let investigation_id = escape(&investigation_id);
                     content.push_str(&format!(
-                        "<li><a href=\"/wiki/{owner}/{investigation_id}\">{}</a> <small>{owner} · {}</small></li>",
+                        "<li><a href=\"/wiki/{owner}/{investigation_id}\">{}</a> <small>{owner} · {}</small>",
                         escape(&summary),
                         escape(&recorded_at)
                     ));
+                    if let Some(preview) = preview {
+                        content.push_str(&format!("<p>{}</p>", escape(&preview)));
+                    }
+                    content.push_str("</li>");
                 }
             }
             content.push_str("</ul>");
@@ -177,7 +216,7 @@ async fn page(
         memory::validate_uuid(&page_id)?;
         let id = memory::current_note_id(conn, project, &page_id)?
             .ok_or_else(memory::reference_missing)?;
-        read_page(conn, project, &id, history.before)
+        read_page(conn, project, &id, history.before, PageLocation::Current)
     })
     .await
 }
@@ -185,11 +224,23 @@ async fn page(
 async fn revision(
     State(wiki): State<Arc<Wiki>>,
     Path((project_id, entry_id)): Path<(String, String)>,
+    Query(history): Query<HistoryForm>,
 ) -> PageResponse {
     wiki.read(project_id, move |conn, _, project| {
-        read_page(conn, project, &entry_id, None)
+        read_page(
+            conn,
+            project,
+            &entry_id,
+            history.before,
+            PageLocation::Revision,
+        )
     })
     .await
+}
+
+enum PageLocation {
+    Current,
+    Revision,
 }
 
 fn read_page(
@@ -197,6 +248,7 @@ fn read_page(
     project: &Project,
     id: &str,
     before: Option<i64>,
+    location: PageLocation,
 ) -> Result<String> {
     let Entry {
         investigation,
@@ -209,13 +261,30 @@ fn read_page(
     }
     let project_id = &project.id;
     let title = escape(&detail.summary);
+    let escaped_investigation = escape(&investigation);
+    let current_url = format!("/wiki/{project_id}/{escaped_investigation}");
+    let (history_url, reference) = match location {
+        PageLocation::Current => (current_url.clone(), format!("page:{escaped_investigation}")),
+        PageLocation::Revision => (
+            format!("/wiki/{project_id}/revision/{id}"),
+            format!("entry:{id}"),
+        ),
+    };
+    let timestamp = escape(&timestamp);
     let mut content = format!(
         "<p><a href=\"/wiki/{project_id}\">{project_id}</a></p>
-<h1>{title}</h1><p>Saved at <time>{}</time> · <a href=\"/wiki/{project_id}/{investigation}\">Current page</a></p>",
-        escape(&timestamp)
+<h1>{title}</h1><p>Saved at <time datetime=\"{timestamp}\">{timestamp}</time></p>
+<p>MCP reference <code>{reference}</code> in <code>{project_id}</code></p>"
     );
+    if matches!(location, PageLocation::Revision) {
+        content.push_str(&format!(
+            "<p>Saved revision · <a href=\"{current_url}\">Current page</a></p>"
+        ));
+    }
     if let Some(body) = detail.body {
-        content.push_str(&format!("<pre>\n{}</pre>", escape(&body)));
+        content.push_str("<pre>\n");
+        content.push_str(&escape(&body));
+        content.push_str("</pre>");
     }
     let mut statement = conn.prepare(
         "SELECT id, seq, recorded_at FROM entries
@@ -239,11 +308,23 @@ fn read_page(
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    content.push_str("<h2>Revisions</h2><ol>");
-    for (revision_id, _, recorded_at) in revisions.iter().take(HISTORY_LIMIT) {
+    content.push_str("<h2>Revisions</h2>");
+    if before.is_some() {
         content.push_str(&format!(
-            "<li><a href=\"/wiki/{project_id}/revision/{revision_id}\">{}</a></li>",
-            escape(recorded_at)
+            "<p><a href=\"{history_url}\">Latest revisions</a></p>"
+        ));
+    }
+    content.push_str("<ol>");
+    for (revision_id, _, recorded_at) in revisions.iter().take(HISTORY_LIMIT) {
+        let active = if revision_id == id && matches!(location, PageLocation::Revision) {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        let revision_id = escape(revision_id);
+        let recorded_at = escape(recorded_at);
+        content.push_str(&format!(
+            "<li><a href=\"/wiki/{project_id}/revision/{revision_id}\"{active}><time datetime=\"{recorded_at}\">{recorded_at}</time></a></li>"
         ));
     }
     content.push_str("</ol>");
@@ -252,7 +333,7 @@ fn read_page(
         .filter(|_| revisions.len() > HISTORY_LIMIT)
     {
         content.push_str(&format!(
-            "<p><a href=\"/wiki/{project_id}/{investigation}?before={next_before}\">Older revisions</a></p>"
+            "<p><a href=\"{history_url}?before={next_before}\">Older revisions</a></p>"
         ));
     }
     Ok(document(&detail.summary, &content))
@@ -272,9 +353,16 @@ pre{{white-space:pre-wrap;overflow-wrap:anywhere}} input{{font:inherit}}</style>
     )
 }
 
-fn escape(text: &str) -> String {
+fn escape(text: &str) -> Cow<'_, str> {
+    let Some(first_escaped) = text
+        .bytes()
+        .position(|byte| matches!(byte, b'&' | b'<' | b'>' | b'"' | b'\''))
+    else {
+        return Cow::Borrowed(text);
+    };
     let mut output = String::with_capacity(text.len());
-    for character in text.chars() {
+    output.push_str(&text[..first_escaped]);
+    for character in text[first_escaped..].chars() {
         match character {
             '&' => output.push_str("&amp;"),
             '<' => output.push_str("&lt;"),
@@ -284,5 +372,5 @@ fn escape(text: &str) -> String {
             _ => output.push(character),
         }
     }
-    output
+    Cow::Owned(output)
 }
