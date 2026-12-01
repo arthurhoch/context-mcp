@@ -1,16 +1,16 @@
-# Memória pessoal privada
+# Private personal memory
 
-Um perfil na sua VPS reúne preferências, aprendizados, regras de legibilidade,
-padrões de arquitetura e requisitos mínimos. Cada computador recebe um token
-revogável ligado ao mesmo perfil. Os dados ficam em
-`storage_dir/personal/personal.sqlite3`. A busca MCP, as investigações, o projeto
-`geral` e os arquivos de regras do Cursor ficam separados dessa base.
+A profile on your VPS stores preferences, lessons, readability rules,
+architecture patterns and minimum requirements. Each computer gets its own
+revocable token linked to the same profile. The data lives in
+`storage_dir/personal/personal.sqlite3`, in a database separate from MCP
+search, investigations, the `geral` project and Cursor rule files.
 
-## Configurar o perfil
+## Set up a profile
 
-Na VPS, atualize o binário, inclua `/personal-memory` na
-[configuração do proxy](proxy.md) e reinicie o serviço. Crie um perfil e emita
-um token para cada computador.
+On the VPS, update the binary, add `/personal-memory` to the proxy
+configuration and restart the service. Create a profile and issue a token
+for each computer. [Proxy configuration](proxy.md)
 
 ```sh
 context-mcp --config /srv/context-mcp/catalog.toml personal create profile-example
@@ -18,120 +18,124 @@ context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-
 context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-desktop --profile profile-example
 ```
 
-Cada perfil começa com [padrões de engenharia editáveis](../examples/personal-defaults.toml).
-Eles incluem legibilidade, verificação, configuração e arquitetura para Rust,
-TypeScript, Java, Python, Go e PowerShell. Use `personal create profile-example --empty`
-para começar com o perfil vazio. Preferências e aprendizados entram quando são
-gravados.
+Each profile starts with editable engineering defaults. They cover
+readability, verification, configuration and architecture for Rust,
+TypeScript, Java, Python, Go and PowerShell. Use
+`personal create profile-example --empty` to start with an empty profile.
+Preferences and lessons appear as you save them.
+[Engineering defaults](../examples/personal-defaults.toml)
 
-Tokens antigos continuam funcionando para o catálogo e só recebem memória pessoal
-depois de serem substituídos por tokens com `--profile`. Se quiser manter o mesmo
-nome de dispositivo, revogue o token anterior antes de emitir o novo. Revogar um
-computador preserva o acesso dos demais.
+Existing tokens retain catalog access. To load personal memory, replace
+them with tokens issued with `--profile`. To reuse a device name, revoke
+the old token before issuing the new one. Revoking one computer's token
+preserves access for the others.
 
-Em cada computador, instale o binário atualizado e forneça ao editor
-`CONTEXT_MCP_URL` (a URL HTTPS terminada em `/mcp`) e `CONTEXT_MCP_TOKEN` (o token
-daquele computador). As ferramentas de projeto continuam disponíveis com a
-[configuração MCP do editor](proxy.md#clientes).
+Install the updated binary on each computer. Set `CONTEXT_MCP_URL` to the
+HTTPS URL ending in `/mcp` and `CONTEXT_MCP_TOKEN` to that computer's token in
+the editor environment. Connect the editor to the MCP server to use project
+tools. [MCP client setup](proxy.md#clients)
 
-## Ativar em todos os projetos
+## Enable personal memory across projects
 
-Instale os hooks na configuração do usuário. Mescle as entradas com as que
-já usa e mantenha uma única instalação do hook `context-mcp` para cada evento.
-Se houver uma cópia dos mesmos hooks no projeto, retire as entradas duplicadas.
-Use o caminho absoluto do binário se o editor não o encontrar no PATH.
+Install the hooks in your user configuration. Merge them with your existing
+hooks and keep one `context-mcp` entry per event. Remove duplicate
+`context-mcp` entries from the project configuration. Use the absolute path
+to the binary if the editor cannot find it on PATH.
 
-| Cliente | Arquivo do usuário | Modelo |
+| Client | User configuration | Template |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/hooks.json` (por padrão `~/.codex/hooks.json`) | [hooks.json do Codex](../examples/agent-project/.codex/hooks.json) |
-| Cursor | `~/.cursor/hooks.json` | [hooks.json do Cursor com `--user`](../examples/agent-user/cursor-hooks.json) |
+| Codex | `$CODEX_HOME/hooks.json` (usually `~/.codex/hooks.json`) | [Codex hooks.json](../examples/agent-project/.codex/hooks.json) |
+| Cursor | `~/.cursor/hooks.json` | [Cursor hooks.json with `--user`](../examples/agent-user/cursor-hooks.json) |
 
-No Codex, revise e autorize o hook em `/hooks`. O modelo consulta o perfil a
-cada prompt e após a compactação da conversa. No Cursor desktop, a consulta
-privada ocorre ao abrir uma conversa, pelo evento assíncrono `sessionStart`.
-Abra um chat novo para carregar
-alterações no perfil. Dentro de um chat aberto, peça ao agente para consultar
-`context-mcp personal list` se precisar da versão atual. O Cursor não aguarda
-o `sessionStart` para enviar o primeiro prompt. [Hooks do Codex](https://learn.chatgpt.com/docs/hooks) · [Hooks do Cursor](https://cursor.com/docs/hooks#sessionstart)
+In Codex, review and authorize the hook in `/hooks`. The example loads the
+profile on each prompt and after conversation compaction. Cursor desktop
+uses its asynchronous `sessionStart` event to load private memory when you
+open a conversation. Open a new chat to pick up profile changes, or ask
+the agent to run `context-mcp personal list` for the latest entries in the
+current chat. The first Cursor prompt can run before `sessionStart`
+completes. [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Cursor hooks](https://cursor.com/docs/hooks#sessionstart)
 
-Os padrões sem restrição de projeto valem também em repositórios sem cadastro.
-Os hooks reconhecem linguagens pelos manifestos na raiz do workspace. Quando
-quiser controlar a seleção, declare os IDs de linguagem no `.context-mcp.toml`.
-Em monorepos, liste as linguagens que devem participar. Com um `project_id`
-cadastrado, a consulta também inclui entradas específicas desse projeto e
-coordena o trabalho entre agentes. No hook de usuário do Cursor com vários
-workspaces abertos, a consulta usa apenas as entradas sem escopo, até haver
-um único workspace.
+Defaults with no project scope apply to unregistered repositories as well.
+The hooks detect languages from manifest files at the workspace root.
+List language IDs in `.context-mcp.toml` to choose which languages to
+include, for example in a monorepo. With a registered `project_id`, the
+lookup includes project-specific entries and coordinates work between
+agents. When the Cursor user hook sees multiple workspaces, it loads only
+unscoped entries until there is a single workspace.
 
-Em repositórios sem ID cadastrado, uma indisponibilidade da VPS permite
-continuar o chat sem a memória pessoal. Projetos vinculados mantêm a
-validação de regras e reservas antes de enviar um prompt.
+If the VPS is unavailable, chats in repositories without a registered
+project ID can continue without personal memory. Linked projects still
+validate rules and leases before submitting a prompt.
 
 ```toml
 project_id = "meu-projeto"
 languages = ["rust", "typescript"]
 ```
 
-Omita `project_id` se só precisar declarar linguagens. Os quatro comandos MCP
-mantêm o contrato de projeto existente.
+Omit `project_id` if you only need to specify languages. The four MCP
+tools continue to use the project contract.
 
-## Gravar e consultar
+## Save and retrieve entries
 
-O agente recebe a orientação para gravar um item quando você pedir para
-lembrá-lo. Por exemplo, diga “Guarde na minha memória pessoal que prefiro
-exemplos com dados sintéticos”. O agente usa a CLI com o token do computador.
-A captura exige uma gravação explícita e não percorre o histórico do chat.
+To save an entry, tell the agent what you want it to remember. For
+example, ask it to remember that you prefer examples with synthetic data.
+The agent uses the CLI with the computer's token. The command writes only
+the entry you supply.
 
-Entrada sem `--project` aplica-se a todos os projetos. Entrada sem
-`--language` vale para qualquer linguagem. Combine os filtros para restringir
-o alcance. O ID identifica a entrada dentro do perfil. Gravar o mesmo ID
-atualiza texto e escopo.
+Omit `--project` to apply an entry to all projects. Omit `--language` to
+apply it to all languages. Combine the filters to narrow the scope. The
+ID identifies the entry within the profile. Saving the same ID updates its
+text and scope.
 
 ```sh
-context-mcp personal set exemplos preference <<'EOF'
-Prefiro exemplos que mostrem um cenário reproduzível com dados sintéticos.
-EOF
+context-mcp personal set exemplos preference <<'EXAMPLE'
+I prefer examples that show a reproducible scenario with synthetic data.
+EXAMPLE
 
-context-mcp personal set isolamento learning <<'EOF'
-Ao diagnosticar falhas intermitentes, compare primeiro as execuções pelo mesmo identificador.
-EOF
+context-mcp personal set isolamento learning <<'EXAMPLE'
+When diagnosing intermittent failures, first compare runs that share the same identifier.
+EXAMPLE
 
-context-mcp personal set arquitetura-rust architecture --language rust <<'EOF'
-Separe transportes da lógica de domínio. Mantenha transações SQLite curtas.
-EOF
+context-mcp personal set arquitetura-rust architecture --language rust <<'EXAMPLE'
+Separate transports from domain logic. Keep SQLite transactions short.
+EXAMPLE
 
-context-mcp personal set testes-importacao minimum-requirement --project meu-projeto <<'EOF'
-Ao alterar a importação, verifique o reprocessamento idempotente do mesmo lote.
-EOF
+context-mcp personal set testes-importacao minimum-requirement --project meu-projeto <<'EXAMPLE'
+When changing the import process, verify that reprocessing the same batch is idempotent.
+EXAMPLE
 
 context-mcp personal list
 context-mcp personal delete isolamento
 ```
 
-Use `readability` para regras de legibilidade. Cada texto pode ter até 1.200
-bytes. `personal list` retorna 20 itens por página. Se retornar
-`next_after`, passe esse valor com `personal list --after ID`. O contexto
-automático tem um orçamento de 8.000 bytes. Preferências e padrões aparecem
-antes dos aprendizados, e entradas específicas aparecem antes das gerais
-dentro desses grupos.
+Use `readability` for readability rules. Each entry can contain up to 1,200
+bytes of text. `personal list` returns 20 entries per page. If it returns
+`next_after`, pass that value to `personal list --after ID`. Automatic
+context has an 8,000-byte budget. Preferences and defaults come before
+lessons. Within those groups, specific entries come before general entries.
 
-Para uma instalação no próprio computador, as operações administrativas
-usam `--config /caminho/catalog.toml personal --profile profile-example`. Acrescente a
-ação, como `list` ou `set`. Para carregar o perfil sem HTTP, configure
-`context-mcp --config /caminho/catalog.toml hook codex --profile profile-example`
-ou o comando equivalente do Cursor, conservando `--user` no hook de usuário
-do Cursor. O modo MCP stdio permanece disponível.
+For a local installation, use
+`--config /path/to/catalog.toml personal --profile profile-example` for
+administrative actions such as `list` and `set`. To load the profile without
+HTTP, configure the hook with
+`context-mcp --config /path/to/catalog.toml hook codex --profile profile-example`
+or the equivalent Cursor command. Keep `--user` in the Cursor user hook.
+Use `serve` to continue serving MCP over stdio.
 
-## Acesso e backup
+<a name="acesso-e-backup"></a>
 
-O servidor identifica o perfil pelo token, que permite ler e editar suas
-entradas. O operador da VPS também tem acesso ao banco. O texto fica
-em claro no SQLite, em um diretório privado. As entradas injetadas passam
-a fazer parte do contexto da conversa do editor. Guarde preferências e
-aprendizados, evitando credenciais e material que não deve chegar ao modelo.
+## Access and backup
 
-O `backup` de investigações não inclui perfis nem tokens. Para migrar ou
-fazer backup do perfil, faça uma cópia privada de
-`storage_dir/personal/personal.sqlite3` com o mecanismo de backup do SQLite
-ou com o serviço e os comandos de escrita parados. Ao restaurar, mantenha
-o diretório `personal` privado e emita novos tokens ligados aos perfis.
+The server uses the token to select a profile. The token grants read and
+write access to its entries, and the VPS operator can also access the
+database. SQLite stores the entries in plain text in a private directory.
+Injected entries become part of the editor's conversation context. Save
+preferences and lessons that you can share with the model and keep
+credentials out of them.
+
+Use a separate backup for profiles. The investigation `backup` command
+covers project memory. To back up or migrate a profile, make a private
+copy of `storage_dir/personal/personal.sqlite3` with SQLite's backup
+mechanism or while the service and write commands are stopped. When
+restoring, keep the `personal` directory private and issue new tokens
+linked to the profiles.

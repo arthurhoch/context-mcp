@@ -11,6 +11,8 @@
 [![Context MCP on Glama](https://glama.ai/mcp/servers/arthurhoch/context-mcp/badges/score.svg)](https://glama.ai/mcp/servers/arthurhoch/context-mcp)
 [![Context MCP on mcprush](https://mcprush.com/badge/arthurhoch-context-mcp/score.svg)](https://mcprush.com/to/arthurhoch-context-mcp?ref=badge)
 
+[View on the MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
+
 Context MCP is a self-hosted wiki for AI agents. Save pages with
 decisions, procedures, and notes for the next chat. Search across projects,
 open the current page by a stable reference, and read earlier revisions
@@ -64,7 +66,7 @@ hooks, set project_id in the workspace's .context-mcp.toml. Reload the MCP
 server and confirm that list_projects includes the new ID.
 ```
 
-The [catalog guide](docs/operacao.md#catálogo) covers source filters, shared
+The [catalog guide](docs/operacao.md#catalog) covers source filters, shared
 context and related projects.
 
 ## Download and run

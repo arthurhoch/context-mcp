@@ -1,9 +1,9 @@
-## Memória do projeto
+## Project memory
 
-Use o `project_id` configurado para buscar páginas, decisões e investigações.
-Abra a página atual com `page_reference_id`. Antes de retomar trabalho,
-confira a última anotação e os passos pendentes.
+Use the configured `project_id` to find pages, decisions, and investigations.
+Open the current page by its `page_reference_id`. Check the latest note and
+any pending steps before resuming work.
 
-Guarde procedimentos e descobertas que outra sessão possa reutilizar.
-Atualize a página existente quando o assunto já estiver registrado. Abra
-as evidências de uma investigação antes de repetir a solução.
+Save procedures and findings that another session can reuse. Update the
+existing page when it already covers the topic. Review the evidence for an
+investigation before applying its fix again.

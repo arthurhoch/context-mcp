@@ -1,4 +1,4 @@
-# Diagnóstico de logs dos utilitários
+# Troubleshoot utility logs
 
-LOG-017. Quando duas execuções simultâneas aparecem no mesmo arquivo,
-agrupe as linhas pelo identificador de correlação antes de comparar resultados.
+LOG-017. When two concurrent runs appear in the same log file, group lines
+by correlation ID before comparing results.

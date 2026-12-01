@@ -1,4 +1,4 @@
-# Padrões de código da demo
+# Demo coding standards
 
-PADRAO-REGISTRO-001. Cada log de execução deve registrar um identificador de
-correlação e distinguir a validação da entrada da confirmação do efeito.
+PADRAO-REGISTRO-001. Each run log must include a correlation ID. Log input
+validation and confirmation of the action's effect separately.

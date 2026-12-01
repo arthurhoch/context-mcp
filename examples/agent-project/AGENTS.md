@@ -1,12 +1,12 @@
-# Memória do projeto
+# Project memory
 
-- Use o `project_id` de `.context-mcp.toml`. Busque páginas relevantes antes
-  de retomar trabalho e confira as regras aplicáveis fornecidas pelo hook.
-  No Cursor, consulte `.cursor/rules/context-mcp.generated.mdc` se o arquivo
-  já existir e as regras ainda não estiverem no contexto.
-- Guarde decisões, procedimentos e próximos passos em `record_context`.
-  Atualize a página existente quando ela já cobrir o assunto.
-- Use o perfil pessoal para preferências privadas. Mantenha as páginas do
-  projeto acessíveis aos agentes que compartilham o catálogo.
-- Use `[task:ID-DO-TICKET]` quando sessões diferentes precisarem reservar a
-  mesma tarefa. Abra evidências antes de repetir uma correção.
+- Use the `project_id` in `.context-mcp.toml`. Find relevant pages before
+  resuming work and check which rules the hook provides. In Cursor, read
+  `.cursor/rules/context-mcp.generated.mdc` if the file exists and you still
+  need the rules.
+- Save decisions, procedures, and next steps with `record_context`. Update
+  the existing page when it already covers the topic.
+- Use the personal profile for private preferences. Keep project pages
+  accessible to agents that share the catalog.
+- Use `[task:TICKET-ID]` when separate sessions need to claim the same task.
+  Review the evidence before applying a fix again.

@@ -1,19 +1,20 @@
-# VPS com certificado do Certbot
+# VPS setup with a Certbot certificate
 
-Use `serve-http` atrás do proxy que apresenta o certificado do Certbot.
-O processo aceita apenas endereços de loopback e exige o token do
-dispositivo nos endpoints `/mcp`, `/agent-context` e `/personal-memory`. O mesmo catálogo
-continua disponível com `context-mcp serve` por stdio.
+Run `serve-http` behind the proxy that presents the Certbot certificate.
+The process listens on loopback and requires a device token at
+`/mcp`, `/agent-context` and `/personal-memory`. Use the same catalog with
+`context-mcp serve` for stdio.
 
 ```sh
 context-mcp --config /srv/context-mcp/catalog.toml token create notebook
 context-mcp --config /srv/context-mcp/catalog.toml serve-http \
-  --listen 127.0.0.1:8080 --host context.exemplo.com --wiki
+  --listen 127.0.0.1:8080 --host context.example.com --wiki
 ```
 
-No bloco HTTPS do Nginx que usa a configuração do Certbot, encaminhe os
-caminhos para o processo local. Preserve a autoridade e o cabeçalho
-de autenticação do cliente. [Nginx proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
+In the Nginx HTTPS server block configured with Certbot, forward these
+paths to the local process. Preserve the incoming authority and
+authentication header.
+[Nginx proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ```nginx
 location ~ ^/(mcp|agent-context|personal-memory|wiki(/.*)?)$ {
@@ -25,30 +26,33 @@ location ~ ^/(mcp|agent-context|personal-memory|wiki(/.*)?)$ {
 }
 ```
 
-O comando `token create` imprime o segredo na emissão. Use
-`token list` e `token revoke <token_id>` com o mesmo catálogo para
-administrar os computadores. A revogação passa a valer na próxima requisição.
-Use `token create <dispositivo> --profile <perfil>` para ativar a
-[memória pessoal](memoria-pessoal.md) naquele computador.
+`token create` prints the secret when it issues the token. Use `token list`
+and `token revoke <token_id>` with the same catalog to manage device tokens.
+Revocation takes effect on the next request. Use
+`token create <device> --profile <profile>` to enable personal memory for
+that device. [Personal memory](memoria-pessoal.md)
 
-## Wiki no navegador
+## Browser wiki
 
-`--wiki` habilita a navegação em `/wiki/`. Abra a URL HTTPS no navegador,
-informe `wiki` como usuário e o token revogável do dispositivo como senha.
-O site lista projetos, busca páginas e abre o texto e as revisões do
-mesmo SQLite usado pelas ferramentas MCP. Para pedir à IA que abra uma página
-ou revisão específica, use o projeto e a referência MCP exibidos no cabeçalho.
-Use os clientes MCP para criar e editar páginas. O modo stdio continua disponível.
+`--wiki` enables browsing at `/wiki/`. Open the HTTPS URL in your browser
+and enter `wiki` as the username and your revocable device token as the
+password. The wiki lists projects, searches pages and shows their text and
+revisions from the same SQLite database the MCP tools use. To ask an agent
+to open a specific page or revision, give it the project and MCP reference
+shown in the page header. Use MCP clients to create and edit pages. Run
+the server over stdio for local tool access.
 
-## Clientes
+<a name="clientes"></a>
 
-Nos computadores clientes, disponibilize `CONTEXT_MCP_TOKEN` no ambiente do
-editor ou automação. Para os [hooks de regras](agentes.md), disponibilize
-também `CONTEXT_MCP_URL=https://context.exemplo.com/mcp`.
-[Codex MCP](https://developers.openai.com/codex/mcp) · [Cursor MCP](https://cursor.com/docs/mcp)
+## Clients
+
+Set `CONTEXT_MCP_TOKEN` in the editor or automation environment. Set
+`CONTEXT_MCP_URL=https://context.example.com/mcp` if you use the business
+rule hooks.
+[Business rule hooks](agentes.md) · [Codex MCP](https://developers.openai.com/codex/mcp) · [Cursor MCP](https://cursor.com/docs/mcp)
 
 ```sh
-codex mcp add context-mcp --url https://context.exemplo.com/mcp \
+codex mcp add context-mcp --url https://context.example.com/mcp \
   --bearer-token-env-var CONTEXT_MCP_TOKEN
 ```
 
@@ -56,7 +60,7 @@ codex mcp add context-mcp --url https://context.exemplo.com/mcp \
 {
   "mcpServers": {
     "context-mcp": {
-      "url": "https://context.exemplo.com/mcp",
+      "url": "https://context.example.com/mcp",
       "headers": {
         "Authorization": "Bearer ${env:CONTEXT_MCP_TOKEN}"
       }

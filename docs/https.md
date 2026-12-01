@@ -1,19 +1,19 @@
-# HTTPS na VPS com tokens por computador
+# VPS HTTPS with per-device tokens
 
-`serve-https` publica as quatro ferramentas MCP por Streamable HTTP no
-endpoint `/mcp`. O binário termina TLS e valida `Authorization: Bearer` em
-cada requisição. A VPS pode usar um endereço IP e uma autoridade
-certificadora (CA) criada por você. O catálogo, os projetos relacionados e
-o contexto geral são os mesmos que o comando `serve` usa via stdio.
-Ao atualizar de uma versão anterior ao HTTPS, rode `index <project_id>`
-uma vez em cada projeto indexado para aplicar o filtro dos novos tokens.
+`serve-https` exposes the four MCP tools over Streamable HTTP at `/mcp`.
+The binary terminates TLS and validates the `Authorization: Bearer` header
+on every request. You can use the VPS's IP address with your own
+certificate authority (CA). The catalog, related projects and shared
+context are the same as those used by `serve` over stdio. When upgrading
+from a version that predates HTTPS, run `index <project_id>` once for each
+indexed project to apply the filter for the new tokens.
 
-## Certificado próprio
+## Use your own certificate
 
-Como usuário dedicado ao processo da VPS, crie os arquivos abaixo em um
-diretório novo. Troque `203.0.113.10` pelo IP que os clientes usarão. Se
-usar um nome, use `DNS:seu-nome` no SAN e informe o mesmo nome em
-`--host` e na URL. O OpenSSL é usado localmente para emitir o certificado.
+Create the files below in a new directory as the dedicated service user
+on the VPS. Replace `203.0.113.10` with the IP address clients will use.
+For a hostname, use `DNS:your-hostname` in the SAN, and use that name in both
+`--host` and the URL. OpenSSL issues the certificate locally.
 [OpenSSL req](https://docs.openssl.org/3.5/man1/openssl-req/) · [OpenSSL x509](https://docs.openssl.org/3.5/man1/openssl-x509/)
 
 ```sh
@@ -34,12 +34,12 @@ openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
 openssl req -new -newkey rsa:3072 -nodes -sha256 \
   -subj "/CN=$vps_ip" -keyout server.key -out server.csr
 
-cat > server.ext <<EOF
+cat > server.ext <<EXAMPLE
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
 subjectAltName=IP:$vps_ip
-EOF
+EXAMPLE
 
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
   -extfile server.ext -days 365 -sha256 -out server.pem
@@ -47,17 +47,17 @@ openssl verify -CAfile ca.pem -verify_ip "$vps_ip" server.pem
 )
 ```
 
-Distribua apenas `ca.pem` para os computadores clientes, por um canal que
-permita confirmar sua origem. Guarde `ca.key` separadamente para renovar
-o certificado. O processo de HTTPS precisa de `server.pem` e `server.key`.
-Também pode receber um certificado PEM já emitido, seguido dos intermediários
-na ordem da cadeia, com a chave PEM correspondente. Reinicie o processo
-depois de trocar os arquivos do certificado.
+Distribute only `ca.pem` to client computers through a channel that lets
+you verify its source. Store `ca.key` separately for renewing the
+certificate. The HTTPS process needs `server.pem` and `server.key`. It can
+also use an existing PEM certificate followed by any intermediates in
+chain order, together with the matching PEM key. Restart the process after
+replacing the certificate files.
 
-## Criar, listar e revogar tokens
+## Create, list and revoke tokens
 
-Os exemplos assumem o binário em `/home/contextmcp/bin/context-mcp` e o
-catálogo em `/home/contextmcp/config/catalog.toml`.
+The examples use `/home/contextmcp/bin/context-mcp` for the binary and
+`/home/contextmcp/config/catalog.toml` for the catalog.
 
 ```sh
 bin=/home/contextmcp/bin/context-mcp
@@ -67,32 +67,33 @@ catalog=/home/contextmcp/config/catalog.toml
 "$bin" --config "$catalog" token list
 ```
 
-`create` imprime o segredo uma vez em `token`. Guarde-o no computador
-correspondente. Use o `token_id` de `list` para revogar:
+`create` prints the secret once in the `token` field. Save it on the
+corresponding computer. To revoke it, pass the `token_id` from `list` to
+`token revoke`.
 
 ```sh
-"$bin" --config "$catalog" token revoke UUID-DO-TOKEN
+"$bin" --config "$catalog" token revoke TOKEN-UUID
 ```
 
-Cada nome de dispositivo aceita um token ativo. Para emitir outro com o
-mesmo nome, revogue o anterior. O token revogado recebe HTTP 401 na próxima
-requisição, inclusive em uma conexão já aberta. Uma chamada autorizada que
-já estava em andamento pode terminar. Quem possui um token ativo tem acesso
-às quatro ferramentas e pode operar sobre os projetos do catálogo. O nome do
-dispositivo identifica o token para administração.
-Vincule o token a um perfil com `token create <dispositivo> --profile <perfil>`
-para acessar a [memória pessoal](memoria-pessoal.md).
+Each device name supports one active token. Revoke the previous token before
+issuing a replacement under the same name. A revoked token gets HTTP 401
+on the next request, even on an open connection. An authorized call
+already in progress can finish. Anyone with an active token can use the
+four tools and operate on projects in the catalog. The device name
+identifies the token for administration. Link the token to a profile with
+`token create <device> --profile <profile>` to access personal memory.
+[Personal memory](memoria-pessoal.md)
 
-`storage_dir/https-tokens.sqlite3` guarda hashes SHA-256 e o histórico de
-revogação. Mantenha esse diretório privado. O `backup` da memória captura
-`context.sqlite3`. Ao restaurar em uma VPS ou diretório novo, emita tokens
-para os computadores que devem acessar a nova instalação.
+`storage_dir/https-tokens.sqlite3` keeps SHA-256 hashes and the revocation
+history. Keep this directory private. The memory `backup` command captures
+`context.sqlite3`. When restoring to a new VPS or directory, issue tokens
+for the computers that need to access the new installation.
 
-## Iniciar o servidor
+## Start the server
 
-Para acesso por outros computadores, indique a interface e a autoridade
-que os clientes usarão. O endereço de escuta padrão é `127.0.0.1:8443`.
-Repita `--host` para aceitar mais de uma autoridade.
+For access from other computers, specify the interface and the authority
+clients will use. The default listen address is `127.0.0.1:8443`. Repeat
+`--host` to accept more than one authority.
 
 ```sh
 "$bin" --config "$catalog" serve-https \
@@ -100,33 +101,34 @@ Repita `--host` para aceitar mais de uma autoridade.
   --cert "$tls_dir/server.pem" --key "$tls_dir/server.key"
 ```
 
-Libere a porta TCP escolhida para os computadores autorizados. Para
-conferir o certificado e a autenticação de outro computador, execute
-`curl --cacert ca.pem -i https://203.0.113.10:8443/mcp`. Uma conexão TLS
-bem-sucedida sem token retorna HTTP 401.
+Allow the selected TCP port for authorized computers. To check the
+certificate and authentication from another computer, run
+`curl --cacert ca.pem -i https://203.0.113.10:8443/mcp`. A successful TLS
+connection that omits the token returns HTTP 401.
 
-O endpoint aceita clientes sem cabeçalho `Origin`, valida `Host` e limita
-cada corpo a 160 KiB. O transporte é sem sessão MCP persistente, com
-autorização por requisição. [Especificação Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
+The endpoint accepts clients that omit the `Origin` header, validates
+`Host` and caps each request body at 160 KiB. The transport is stateless
+and authorizes each request.
+[Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
 
-## Conectar o Codex e o Cursor
+## Connect Codex and Cursor
 
-Disponibilize `CONTEXT_MCP_TOKEN` no ambiente em que o cliente é iniciado.
-Use o valor de `token` emitido para aquele computador. Para o Codex CLI,
-`CODEX_CA_CERTIFICATE` pode apontar para a cópia local do `ca.pem`.
-[Configuração MCP do Codex](https://developers.openai.com/codex/mcp) · [CA personalizada no Codex](https://github.com/openai/codex/blob/main/codex-rs/http-client/README.md)
+Set `CONTEXT_MCP_TOKEN` in the environment that launches the client.
+Use the `token` value issued for that computer. For Codex CLI,
+`CODEX_CA_CERTIFICATE` can point to the local copy of `ca.pem`.
+[Codex MCP configuration](https://developers.openai.com/codex/mcp) · [Custom CAs in Codex](https://github.com/openai/codex/blob/main/codex-rs/http-client/README.md)
 
 ```sh
-export CODEX_CA_CERTIFICATE=/caminho/local/ca.pem
+export CODEX_CA_CERTIFICATE=/path/to/local/ca.pem
 codex mcp add context-mcp-vps \
   --url https://203.0.113.10:8443/mcp \
   --bearer-token-env-var CONTEXT_MCP_TOKEN
 ```
 
-No Cursor, adicione a entrada a `.cursor/mcp.json` ou `~/.cursor/mcp.json`.
-Configure a confiança na CA no computador. O Cursor CLI também documenta
-`NODE_EXTRA_CA_CERTS` para carregar uma CA em PEM ao iniciar.
-[Configuração MCP do Cursor](https://cursor.com/docs/mcp) · [CA no Cursor CLI](https://cursor.com/docs/cli/reference/configuration)
+In Cursor, add the entry to `.cursor/mcp.json` or `~/.cursor/mcp.json`.
+Configure the computer to trust the CA. Cursor CLI also documents
+`NODE_EXTRA_CA_CERTS` to load a PEM CA at startup.
+[Cursor MCP configuration](https://cursor.com/docs/mcp) · [Custom CAs in Cursor CLI](https://cursor.com/docs/cli/reference/configuration)
 
 ```json
 {

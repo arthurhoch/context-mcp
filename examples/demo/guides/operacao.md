@@ -1,4 +1,4 @@
-# Configuração da aplicação
+# Application configuration
 
-Ao receber CONFIG-001 em validate-config.ps1, confira se a chamada fornece ConfigPath.
-Informe o caminho na opção `-ConfigPath`.
+If `validate-config.ps1` reports CONFIG-001, check that the caller passes
+`ConfigPath`. Provide the path with `-ConfigPath`.

@@ -1,24 +1,23 @@
 # context-mcp
 
-Prefixe comandos de desenvolvimento com `rtk` quando disponível. Use
-`rtk proxy` para comandos sem wrapper e Cargo diretamente sem rtk.
+Prefix development commands with `rtk` when available. Use `rtk proxy` for
+commands without a wrapper. Run Cargo directly when `rtk` is unavailable.
 
-Leia [o contrato MCP](docs/mcp.md) para alterar ferramentas, parâmetros,
-evidências, paginação ou erros. Leia [a configuração e a operação](docs/operacao.md)
-para alterar caminhos, filtros, índice, concorrência, backup ou restauração.
+Read the [MCP contract](docs/mcp.md) before changing tools, parameters,
+evidence, pagination, or errors. Read [configuration and operations](docs/operacao.md)
+before changing paths, filters, indexing, concurrency, backup, or restore.
 
-- `human-readable-code` para legibilidade, nomes, fluxo e documentação.
-- `simple-software-architecture` para responsabilidades de módulos e transações.
-- `rust-best-practices` para tipos, erros, ownership e dependências Rust.
-- `rust-async-patterns` para admissão, chamadas bloqueantes e concorrência.
-- `rust-testing` para testes de integração e concorrência com dados sintéticos.
+- `human-readable-code` for readability, names, control flow, and documentation.
+- `simple-software-architecture` for module responsibilities and transactions.
+- `rust-best-practices` for types, errors, ownership, and Rust dependencies.
+- `rust-async-patterns` for admission control, blocking calls, and concurrency.
+- `rust-testing` for integration and concurrency tests with synthetic data.
 
-As skills e os créditos ficam em [docs/skills.md](docs/skills.md). Preserve
-`project_id` explícito nas operações de projeto. Use stdout exclusivamente
-para JSON-RPC durante `serve`, mantenha diagnósticos em stderr e evite
-registrar conteúdo recuperado nos diagnósticos.
+See [docs/skills.md](docs/skills.md) for skills and credits. Keep `project_id`
+explicit in project operations. During `serve`, reserve stdout for JSON-RPC,
+send diagnostics to stderr, and keep retrieved content out of diagnostics.
 
-Rode os checks com a toolchain fixada.
+Run the checks with the pinned toolchain.
 
 ```sh
 rtk cargo fmt --check

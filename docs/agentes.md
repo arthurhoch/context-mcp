@@ -1,107 +1,108 @@
-# Regras de negócio e coordenação
+# Business rules and coordination
 
-O contexto automático combina regras publicadas no catálogo com o
-`project_id` do repositório em que o agente está rodando. Cada projeto tem
-seu próprio `.context-mcp.toml`. O hook encontra esse arquivo a partir do
-diretório de trabalho, até a raiz Git, e envia o ID exato ao servidor.
+The hook uses the repository's `project_id` to load the business rules
+published in the catalog. Each project has its own `.context-mcp.toml`.
+The hook looks for it from the working directory up to the Git root and
+sends the exact ID to the server.
 
-## Publicar regras no catálogo
+## Publish rules in the catalog
 
-Use o mesmo formato nas três situações:
+Use the same format for all scopes.
 
 ```toml
 [[business_rules]]
 id = "validar-configuracao"
 version = "1"
-text = "Valide a configuração antes de iniciar o serviço."
+text = "Validate the configuration before starting the service."
 ```
 
-| Local da declaração | Alcance |
+| Where the rule is declared | Scope |
 | --- | --- |
-| TOML global do catálogo | Todos os projetos. |
-| TOML de um projeto com `public = true` | Todos os projetos autenticados no catálogo, com a origem identificada. |
-| TOML de um projeto | Esse projeto. |
+| Global catalog TOML | All projects. |
+| Project TOML with `public = true` | All projects in the authenticated catalog, with the originating project identified. |
+| Project TOML | That project. |
 
-Os IDs são únicos no catálogo. A versão é obrigatória e o texto pode ter até
-600 bytes por regra. O catálogo rejeita combinações que ultrapassem 8.000 bytes
-de regras e metadados para um projeto. Reinicie o processo compartilhado
-após editar ou publicar regras. As próximas chamadas recebem a versão nova,
-independentemente da indexação de arquivos. `shared_context` e os projetos
-relacionados continuam disponíveis na busca de documentação e investigações.
-[Demo global](../examples/demo/catalog.toml) · [Demo pública](../examples/demo/tools.toml) · [Demo de projeto](../examples/demo/sample-app.toml)
+Rule IDs are unique across the catalog. Each rule requires a version and
+can contain up to 600 bytes of text. The catalog rejects rule and metadata
+combinations that exceed 8,000 bytes for a project. Restart the shared
+process after editing or publishing rules. Subsequent calls receive the
+new rules independently of file indexing. Searches for documentation and
+investigations can still include `shared_context` and related projects.
+[Global demo](../examples/demo/catalog.toml) · [Public rule demo](../examples/demo/tools.toml) · [Project demo](../examples/demo/sample-app.toml)
 
-As regras de negócio são publicadas pelo operador do catálogo.
-`record_context` continua registrando descobertas e decisões como memória
-pesquisável. Use o [AGENTS.md de exemplo](../examples/agent-project/AGENTS.md)
-para comportamento do agente e uso das evidências.
+The catalog operator publishes business rules. Use `record_context` to save
+findings and decisions as searchable memory. The example instructions
+describe how the agent should work with rules and evidence.
+[Example AGENTS.md](../examples/agent-project/AGENTS.md)
 
-## Instalar os hooks em cada repositório
+## Install hooks in each repository
 
-Para usar o mesmo perfil de memória pessoal e os hooks em todos os
-repositórios, siga a [instalação por usuário](memoria-pessoal.md).
+Use the user-level installation to share one personal memory profile and
+hook configuration across repositories.
+[User-level installation](memoria-pessoal.md)
 
-Copie o [modelo de projeto](../examples/agent-project), mesclando os hooks
-e instruções com os arquivos existentes. Troque o `project_id` de
-`.context-mcp.toml` pelo ID cadastrado para o repositório. Deixe
-`context-mcp` no PATH dos clientes ou use o caminho absoluto nos hooks.
+Copy the project template and merge its hooks and instructions with your
+existing files. Set `project_id` in `.context-mcp.toml` to the ID registered
+for this repository. Put `context-mcp` on the clients' PATH or use its
+absolute path in the hooks. [Project template](../examples/agent-project)
 
-Disponibilize `CONTEXT_MCP_URL` e `CONTEXT_MCP_TOKEN` no ambiente em que os
-clientes iniciam. Use a URL pública do MCP, como
-`https://context.exemplo.com/mcp`, e o token emitido para o computador.
-Configure também o [servidor MCP do Codex ou Cursor](proxy.md#clientes)
-para o agente usar as ferramentas de busca e evidência durante o trabalho.
-Em uma instalação local, o comando de cada hook pode usar
-`context-mcp --config /caminho/catalog.toml hook codex` ou `hook cursor`.
+Set `CONTEXT_MCP_URL` and `CONTEXT_MCP_TOKEN` in the environment that starts
+the clients. Use the public MCP URL, such as
+`https://context.example.com/mcp`, and the token issued for that computer.
+Configure the MCP server in Codex or Cursor so the agent can search and
+open evidence while it works. For a local installation, the hook command
+can use `context-mcp --config /path/to/catalog.toml hook codex` or
+`hook cursor`. [MCP client setup](proxy.md#clients)
 
-- **Codex.** Autorize os hooks do repositório. `UserPromptSubmit` consulta e
-  injeta as regras em cada envio. O modelo de configuração carrega as regras,
-  as instruções da wiki e o perfil vinculado novamente no `SessionStart` após
-  compactar a conversa. `Stop` libera a reserva do turno.
-  [Hooks do Codex](https://learn.chatgpt.com/docs/hooks)
-- **Cursor.** Abra o repositório como workspace confiável. `sessionStart`
-  entrega contexto quando disponível. Antes de cada prompt, `beforeSubmitPrompt`
-  atualiza o arquivo local `.cursor/rules/context-mcp.generated.mdc` com
-  `alwaysApply: true` quando as regras mudam. O AGENTS.md orienta a leitura
-  desse arquivo caso ele ainda não apareça no contexto. `stop` ou `sessionEnd`
-  libera a reserva.
-  Adicione `/.cursor/rules/context-mcp.generated.mdc` ao `.gitignore` do
-  repositório consumidor.
-  [Hooks do Cursor](https://cursor.com/docs/hooks) · [Regras do Cursor](https://cursor.com/docs/rules)
+- **Codex.** Authorize the repository hooks. `UserPromptSubmit` loads
+  and injects the rules on each prompt. The example configuration reloads the
+  rules, wiki instructions and linked profile at `SessionStart` after
+  conversation compaction. `Stop` releases the turn's lease.
+  [Codex hooks](https://learn.chatgpt.com/docs/hooks)
+- **Cursor.** Open the repository as a trusted workspace. `sessionStart`
+  provides context when available. Before each prompt, `beforeSubmitPrompt`
+  updates `.cursor/rules/context-mcp.generated.mdc` with `alwaysApply: true`
+  when the rules change. The example AGENTS.md tells the agent to read this
+  file if it has yet to appear in context. `stop` or `sessionEnd` releases the
+  lease. Add `/.cursor/rules/context-mcp.generated.mdc` to the consumer
+  repository's `.gitignore`.
+  [Cursor hooks](https://cursor.com/docs/hooks) · [Cursor rules](https://cursor.com/docs/rules)
 
-Em uma automação, instale os mesmos hooks, o binário e as credenciais no
-ambiente que executa o agente. O projeto com hooks autorizados bloqueia o
-envio normal quando a consulta falha ou a tarefa está reservada.
+For automation, install the same hooks, binary and credentials in the
+environment that runs the agent. In projects with authorized hooks, a
+failed lookup or an existing task lease blocks prompt submission.
 
-## Consulta e gravação de páginas
+## Find and save pages
 
-Com um `project_id` definido e o servidor MCP conectado, o Codex recebe
-instruções no envio do prompt. O Cursor recebe as mesmas instruções na
-sessão e na regra gerada do projeto. Para retomar sem um assunto definido, o
-fluxo começa pelas páginas recentes do projeto. Se houver um ticket, o agente
-busca pelo ID e o inclui nos termos da anotação. Para ler a página atual,
-o agente usa a referência estável e pode pular o histórico. O agente usa
-`record_context` para guardar decisões, procedimentos e próximos passos e
-reabre a página se outra sessão tiver revisado o texto durante a edição.
-[Exemplos das chamadas MCP](mcp.md#páginas-da-wiki)
+With a `project_id` set and the MCP server connected, Codex receives
+instructions on prompt submission. Cursor receives the same instructions
+in the session and the generated project rule. To resume work on an
+unspecified topic, the agent starts with the project's recent pages. For
+ticketed work, it searches by ticket ID and includes the ID in the page's
+search terms. It opens the current revision using the stable page reference
+and can skip the history. The agent uses `record_context` to save decisions,
+procedures and next steps. It reopens the page if another session revises it
+during editing. [MCP call examples](mcp.md#wiki-pages)
 
-## Coordenação automática de tarefas
+## Automatic task coordination
 
-No envio, cada hook reserva a combinação de projeto e tarefa na VPS. Por
-padrão, textos iguais após normalizar espaços identificam a mesma tarefa.
-Use `[task:ID-DO-TICKET]` no início dos prompts para coordenar duas sessões
-do mesmo ticket com descrições diferentes. Uma segunda sessão que tente
-reservar a mesma chave recebe o aviso de tarefa em andamento. Tarefas com
-outras chaves e outros projetos seguem independentemente.
+On prompt submission, the hook claims a lease for the project and task on
+the VPS. By default, prompts with identical text after whitespace
+normalization identify the same task. Start prompts with `[task:TICKET-ID]`
+to coordinate sessions working on the same ticket with different
+descriptions. A second session that tries to claim the same key receives a
+task-in-progress warning. Tasks with different keys or projects proceed
+independently.
 
-A reserva expira em 30 minutos após o envio para permitir a retomada quando
-um cliente fecha abruptamente. Sessões longas podem ultrapassar a reserva.
-O servidor guarda identificadores derivados por hash, o tipo de cliente e a
-expiração, em `storage_dir/coordination.sqlite3`. O hook envia a impressão
-digital do prompt ou ticket. O texto do prompt fica no cliente. As reservas
-ficam separadas do backup da memória.
+A lease expires 30 minutes after prompt submission so work can resume if a
+client closes unexpectedly. Long sessions can outlast the lease. The server
+stores hashed identifiers, client type and expiration in
+`storage_dir/coordination.sqlite3`. The hook sends a fingerprint of the prompt
+or ticket, and the prompt text stays with the client. Leases are stored
+separately from memory backups.
 
-O hook e as ferramentas usam o mesmo token revogável. O endpoint de
-coordenação é `POST /agent-context`. Use as [rotas do proxy](proxy.md)
-para encaminhar a coordenação e a memória pessoal. O comando local `hook`
-aceita o evento JSON do cliente pela entrada padrão e escreve a resposta
-JSON na saída padrão.
+The hook and tools use the same revocable token. The coordination endpoint
+is `POST /agent-context`. Use the proxy routes to forward coordination and
+personal memory requests. The local `hook` command reads a client JSON
+event from standard input and writes the JSON response to standard output.
+[Proxy routes](proxy.md)

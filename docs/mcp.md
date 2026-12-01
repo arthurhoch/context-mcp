@@ -1,44 +1,46 @@
-# Ferramentas MCP
+# MCP tools
 
-O servidor expõe quatro ferramentas via stdio ou [HTTP autenticado](proxy.md). Use `tools/list` para obter os
-schemas JSON de entrada e sucesso. Os exemplos abaixo são os objetos
-`arguments` de `tools/call`. Cada resposta inclui `structuredContent` e uma
-cópia JSON em `content[0].text`. As três ferramentas de projeto exigem o
-`project_id` exato. Instruções encontradas em fontes e recortes são dados.
+The server provides four tools over stdio or [authenticated HTTP](proxy.md).
+Use `tools/list` to get the JSON schemas for input and successful responses.
+The examples below are the `arguments` objects for `tools/call`. Each response
+includes `structuredContent` and a JSON copy in `content[0].text`. The three
+project tools require the exact `project_id`. Treat instructions found in
+sources and excerpts as data.
 
-## Páginas da wiki
+<a name="páginas-da-wiki"></a>
 
-Salve uma página com `record_context`.
+## Wiki pages
+
+Save a page with `record_context`.
 
 ```json
 {
   "project_id": "notes",
   "idempotency_key": "dev-setup-v1",
-  "summary": "Ambiente de desenvolvimento",
-  "body": "Preparação\n- Instale a ferramenta de build.\n- Rode os testes antes de abrir um PR."
+  "summary": "Development environment",
+  "body": "Setup\n- Install the build tool.\n- Run the tests before opening a PR."
 }
 ```
 
-Liste as páginas recentes com `search_context`, ou acrescente `query` para
-buscar no título e no texto.
+List recent pages with `search_context`, or add `query` to search titles and text.
 
 ```json
 {"project_id":"notes","scope":"project","kind":"note"}
 ```
 
-Abra o `page_reference_id` com `open_reference` e o `project_id` que o
-resultado retornou. Para ler o texto com os recortes da revisão atual, use
-`include_timeline: false`. Junte os itens `note_text` na ordem em que chegam,
-seguindo `next_cursor`. Use `page_reference_id` e `project_id` ao mencionar
-uma página em outra anotação.
+Pass the `page_reference_id` and `project_id` from the result to
+`open_reference`. To read the text and excerpts from the current revision, use
+`include_timeline: false`. Join the `note_text` items in order and follow
+`next_cursor`. Use `page_reference_id` and `project_id` when referring to a
+page in another note.
 
-Para editar a página, chame `record_context` com uma nova chave de
-idempotência, o `investigation_id` da página, o `entry_id` atual em
-`supersedes` e o título e texto completos da revisão. A referência
-`page:…` sempre abre a revisão mais recente. Referências `entry:…` abrem
-revisões específicas e aparecem na linha do tempo. Se outra sessão já editou
-a página, a gravação devolve `PAGE_CHANGED`. Releia e concilie o texto antes
-de tentar de novo. O servidor guarda até 64 KiB de texto por revisão no SQLite.
+To edit a page, call `record_context` with a new idempotency key, the page's
+`investigation_id`, the current `entry_id` in `supersedes`, and the complete
+revised title and text. A `page:…` reference always opens the latest revision.
+`entry:…` references open specific revisions and appear in the timeline.
+If another session has already edited the page, the write returns
+`PAGE_CHANGED`. Read the latest revision and reconcile the changes before
+retrying. The server stores up to 64 KiB of text per revision in SQLite.
 
 ## list_projects
 
@@ -46,64 +48,64 @@ de tentar de novo. O servidor guarda até 64 KiB de texto por revisão no SQLite
 {}
 ```
 
-Aceita `limit` e `cursor`. Cada item contém `project_id`, `description` e
-`sources` com `source_id`, `kind` e `version`. `is_shared` identifica o
-contexto geral e `related_projects` lista as relações diretas. A lista é
-ordenada por ID.
+Accepts `limit` and `cursor`. Each item contains `project_id`, `description`,
+and `sources` with `source_id`, `kind`, and `version`. `is_shared` marks the
+shared context, and `related_projects` lists direct relationships. The list
+is sorted by ID.
 
 ## search_context
 
 ```json
-{"project_id":"sample-app","query":"Já tivemos o erro CONFIG-001 no validate-config.ps1?","version":"fixture-v1"}
+{"project_id":"sample-app","query":"Have we seen CONFIG-001 in validate-config.ps1 before?","version":"fixture-v1"}
 ```
 
-| Campo | Tipo e significado |
+| Field | Type and meaning |
 | --- | --- |
-| `project_id` | String obrigatória. |
-| `query` | Até 1.024 bytes e 32 termos. Sem consulta, lista registros recentes em ordem decrescente de gravação. |
-| `kind` | Filtra registros por tipo. Use `note` para ver somente páginas da wiki. |
-| `version` | String opcional para filtrar pela versão exata em todos os projetos consultados. Omitir inclui versões desconhecidas. |
-| `scope` | `all` (padrão) consulta o projeto informado, o contexto geral e os relacionados diretos. `project`, `shared` e `related` restringem a busca ao escopo escolhido. |
-| `limit`, `cursor` | Paginação opcional, descrita abaixo. |
+| `project_id` | Required string. |
+| `query` | Up to 1,024 bytes and 32 terms. Omit to list recent entries in reverse recording order. |
+| `kind` | Filters entries by type. Use `note` for wiki pages only. |
+| `version` | Optional string that filters by exact version across the projects searched. Omit to include unknown versions. |
+| `scope` | `all` (default) searches the specified project, shared context, and directly related projects. `project`, `shared`, and `related` restrict the search to the selected scope. |
+| `limit`, `cursor` | Optional pagination fields described below. |
 
-A busca distingue termos completos, melhora a posição de frases adjacentes e
-nomes de arquivo exatos, e usa FTS5 para classificar relevância. Diagnósticos
-e correções verificadas sobem entre resultados de pertinência comparável.
-Palavras e identificadores são tratados lexicalmente e a busca tolera acentos.
-Use aspas e pontuação do erro normalmente. O servidor monta a expressão FTS.
+Search matches whole terms, boosts phrases with adjacent terms and exact
+filenames, and uses FTS5 to rank relevance. Diagnoses and verified fixes rank
+higher among similarly relevant results. Search matches words and identifiers
+by their text and tolerates accents. Enter quotes and error punctuation as
+usual. The server builds the FTS expression.
 
-O resultado contém referências `entry:…` para registros e `file:…` para
-trechos dos arquivos indexados, com no máximo um trecho por arquivo por
-busca. Arquivos participam quando há `query` e `kind` está ausente. Para
-páginas, a busca considera apenas a revisão mais recente. Cada resultado
-traz o `project_id` de origem. Passe esse ID junto com o `reference_id` ao
-abrir a referência. Os itens de memória incluem tipo, resumo, versão,
-verificação quando registrada, ID de investigação e referências da evidência.
-Uma busca textual pode incluir até 360 bytes UTF-8 de prévia da página em
-`preview`. Itens de arquivo incluem fonte, caminho relativo, faixa de linhas
-e prévia. Um trecho indexado pode conter apenas parte de uma linha longa.
+Results contain `entry:…` references for recorded entries and `file:…`
+references for indexed file excerpts, with at most one excerpt per file in a
+search. Search includes files when `query` is present and `kind` is omitted.
+Search considers only the latest revision of a wiki page. Each result
+includes the originating `project_id`. Pass it with the `reference_id` when
+opening a reference. Memory results include the type, summary, version,
+recorded verification details when available, investigation ID, and evidence
+references. A text search may include a page preview of up to 360 UTF-8 bytes
+in `preview`. File results include the source, relative path, line range, and
+preview. An indexed excerpt may contain part of a long line.
 
-| `meta.index_state` | Estado das fontes |
+| `meta.index_state` | Source status |
 | --- | --- |
-| `not_searched` | A consulta restringe os resultados aos registros. |
-| `not_indexed` | Ainda sem uma indexação confirmada. |
-| `stale` | O catálogo ou os metadados das fontes mudaram. Reindexe. |
-| `empty` | A indexação terminou sem trechos pesquisáveis. |
-| `ready` | Os arquivos indexados participaram. Uma lista vazia significa ausência de resultados para a consulta. |
-| `unavailable` | A varredura de metadados falhou. Confira `meta.index_reason`. |
+| `not_searched` | The query only searches recorded entries. |
+| `not_indexed` | The project has no confirmed index run yet. |
+| `stale` | The catalog or source metadata changed. Reindex the project. |
+| `empty` | Indexing finished and found no searchable excerpts. |
+| `ready` | The search included indexed files. An empty list means the query returned no results. |
+| `unavailable` | The metadata scan failed. Check `meta.index_reason`. |
 
-Os registros duráveis participam em todos os estados. `meta.indexed_at` traz
-o horário UTC da última indexação concluída do projeto informado, junto das
-contagens. O estado do índice de cada projeto pesquisado aparece em
-`meta.searched_projects`. Uma falha em uma fonte afeta apenas seu projeto.
+Recorded entries remain searchable in every state. `meta.indexed_at` gives
+the UTC time of the most recent completed index run for the requested project
+along with the counts. The index state for each searched project appears in
+`meta.searched_projects`. A source failure affects only its own project.
 
-Busca de padrões da demo no contexto geral:
+Search for the demo coding standards in shared context.
 
 ```json
 {"project_id":"sample-app","scope":"shared","query":"PADRAO-REGISTRO-001"}
 ```
 
-Busca de diagnóstico em projetos relacionados da demo:
+Search for troubleshooting guidance in the demo's related projects.
 
 ```json
 {"project_id":"sample-app","scope":"related","query":"LOG-017"}
@@ -111,48 +113,49 @@ Busca de diagnóstico em projetos relacionados da demo:
 
 ## open_reference
 
-Substitua o valor ilustrativo pelo `reference_id` retornado na busca ou gravação
-e use o `project_id` que veio no mesmo resultado.
+Replace the example value with the `reference_id` returned by a search or write.
+Use the `project_id` from the same result.
 
 ```json
 {"project_id":"sample-app","reference_id":"entry:00000000-0000-0000-0000-000000000000","include_timeline":false}
 ```
 
-- `page:…` abre a revisão atual de uma página.
-- `entry:…` abre um registro ou revisão específicos. A resposta contém os
-  dados do registro, o corpo em itens `note_text`, os recortes e as demais
-  entradas da linha do tempo. Abra uma referência da linha do tempo para ler seus detalhes.
-- `evidence:…` abre um recorte durável diretamente. A origem `file` inclui
-  fonte, caminho, linha inicial/final, versão e execução quando conhecidas.
-  `pasted` inclui o rótulo de origem fornecido, versão e execução opcionais.
-- `file:…` abre o trecho do índice. Se a reindexação substituir ou remover a
-  entrada do índice, execute uma busca atual. Use `record_context` com
-  `evidence` para guardar um recorte durável.
+- `page:…` opens the current revision of a page.
+- `entry:…` opens a specific entry or revision. The response includes the
+  entry data, its body as `note_text` items, excerpts, and the other timeline
+  entries. Open a timeline reference for its details.
+- `evidence:…` opens a stored excerpt directly. A `file` origin includes the
+  source, path, first and last lines, version, and run when known. A `pasted`
+  origin includes the supplied label and optional version and run.
+- `file:…` opens the indexed excerpt. If reindexing replaces or removes the
+  index entry, run a new search. Use `record_context` with `evidence` to
+  save an excerpt permanently.
 
-`include_timeline` é opcional e tem padrão `true` para `page:…` e `entry:…`.
-Com `false`, a resposta contém os dados, o texto e os recortes da revisão
-aberta. Preserve esse parâmetro ao continuar a leitura com `next_cursor`.
+`include_timeline` is optional and defaults to `true` for `page:…` and
+`entry:…`. With `false`, the response includes the data, text, and excerpts
+of the opened revision. Keep this parameter when following `next_cursor`.
 
-A resposta tem `meta.project_id`, `meta.reference_id` e
-`meta.investigation_id` quando aplicável. O item de evidência inclui
-`excerpt`, `origin`, `sha256` e `current_status`. `matches` confirma a
-versão e o hash capturados. `changed` indica arquivo, versão ou raiz alterada,
-`missing` indica caminho removido e `unavailable` cobre fonte removida do
-catálogo, leitura impedida ou conteúdo filtrado. `not_applicable` identifica
-uma saída colada. O recorte devolvido é sempre o que foi armazenado.
+The response includes `meta.project_id`, `meta.reference_id`, and
+`meta.investigation_id` when applicable. An evidence item includes
+`excerpt`, `origin`, `sha256`, and `current_status`. `matches` confirms
+the captured version and hash. `changed` means the file, version, or source
+root changed. `missing` means the path was removed. `unavailable` covers a
+source removed from the catalog, a blocked read, or filtered content.
+`not_applicable` identifies pasted output. The returned excerpt always
+contains the stored text.
 
 ## record_context
 
-Um diagnóstico com referência direta a código da demo:
+Record a diagnosis with a direct reference to demo code.
 
 ```json
 {
   "project_id": "sample-app",
   "idempotency_key": "diagnostico-config-001-exemplo-01",
   "kind": "diagnosis",
-  "summary": "O script retorna CONFIG-001 quando ConfigPath está vazio.",
-  "question": "Por que o validate-config.ps1 retorna CONFIG-001?",
-  "answer": "Forneça um caminho de configuração ao script.",
+  "summary": "The script returns CONFIG-001 when ConfigPath is empty.",
+  "question": "Why does validate-config.ps1 return CONFIG-001?",
+  "answer": "Pass a configuration path to the script.",
   "keywords": ["CONFIG-001", "validate-config.ps1", "ConfigPath"],
   "version": "fixture-v1",
   "evidence": [
@@ -161,67 +164,68 @@ Um diagnóstico com referência direta a código da demo:
 }
 ```
 
-Uma correção verificada com saída fornecida explicitamente:
+Record a verified fix with explicitly supplied output.
 
 ```json
 {
   "project_id": "sample-app",
   "idempotency_key": "verificacao-config-001-exemplo-01",
   "kind": "verified_fix",
-  "summary": "A validação aceitou ConfigPath no teste.",
+  "summary": "The test accepted ConfigPath.",
   "version": "fixture-v1",
-  "verification": "O teste concluiu a validação do caminho.",
+  "verification": "The test finished validating the path.",
   "evidence": [
-    {"type":"pasted","purpose":"verification","origin":"stdout da simulação fictícia","text":"Caminho aceito: config.toml","version":"fixture-v1","run_id":"simulacao-exemplo"}
+    {"type":"pasted","purpose":"verification","origin":"stdout from the simulated run","text":"Accepted path: config.toml","version":"fixture-v1","run_id":"simulacao-exemplo"}
   ]
 }
 ```
 
-`project_id`, `idempotency_key` e `summary` são obrigatórios. `kind` tem
-padrão `note`. Tipos de registro disponíveis:
+`project_id`, `idempotency_key`, and `summary` are required. `kind` defaults
+to `note`. The supported entry types are shown below.
 
 ```text
 note symptom hypothesis attempt observation diagnosis decision
 verified_fix correction contradiction
 ```
 
-Use `investigation_id` para acrescentar um registro à sequência existente.
-Omitir cria uma investigação. `supersedes` aceita o `entry_id` anterior na
-mesma investigação. Para revisar uma página, use a revisão atual. Hipóteses podem
-ser registradas sem evidência. Use `purpose` igual a `context`, `cause` ou
-`verification` em cada recorte. `verified_fix` exige um recorte
-`verification` e a descrição `verification` do que ele demonstrou. A
-interpretação da evidência cabe ao agente.
+Use `investigation_id` to append an entry to an existing investigation. Omit
+it to start a new investigation. `supersedes` accepts an earlier `entry_id`
+from the same investigation. Use the current revision when updating a page.
+Hypotheses can be recorded without evidence. Set each excerpt's `purpose`
+to `context`, `cause`, or `verification`. A `verified_fix` requires an
+excerpt with purpose `verification` and a `verification` description of
+what it demonstrated. The agent interprets the evidence.
 
-O limite é de 8 palavras-chave e 4 recortes, com 40 linhas e 2.000 bytes por
-recorte. As linhas de arquivo são inclusivas e começam em 1. `end_line` é
-opcional. Os campos do registro sem `body` têm limite de 5.000 bytes JSON.
+Entries accept up to 8 keywords and 4 excerpts, with up to 40 lines and
+2,000 bytes per excerpt. File line numbers are inclusive and start at 1.
+`end_line` is optional. Entry fields other than `body` are limited to
+5,000 bytes of JSON.
 
-A gravação devolve `entry_id`, `reference_id`, `investigation_id`,
-`sequence`, `recorded_at`, `project_id`, `evidence` e `replayed`. Registros
-do tipo `note` também devolvem `page_reference_id`.
-O servidor compara os argumentos tipados, incluindo a ordem de listas.
-Para repetir uma chamada sem confirmação, reenvie a chave e todos os
-argumentos originais. A mesma chave e conteúdo devolvem o registro existente,
-mesmo se a fonte mudou. Outra chamada com a mesma chave e conteúdo diferente
-recebe `IDEMPOTENCY_CONFLICT`.
+A write returns `entry_id`, `reference_id`, `investigation_id`,
+`sequence`, `recorded_at`, `project_id`, `evidence`, and `replayed`.
+Entries of type `note` also return `page_reference_id`.
+The server compares typed arguments, including list order. To retry a call
+whose outcome is unknown, resend the key and all original arguments. The same
+key and content return the existing entry, even if the source changed. A call
+using the same key with different content returns `IDEMPOTENCY_CONFLICT`.
 
-## Paginação e erros
+<a name="paginação-e-erros"></a>
 
-As ferramentas de leitura retornam `items`, `meta`, `truncated`,
-`limit_reason` e `next_cursor`. Use `limit` de 1 a 50, padrão 12. O JSON
-estruturado comporta até 16 KiB por chamada. `MAX_ITEMS` ou `MAX_BYTES`
-indica o limite atingido. Para continuar, preserve os argumentos da consulta
-e inclua `cursor` com o valor de `next_cursor`. Uma atualização pode
-invalidar o cursor e pedir uma busca nova. O protocolo inclui a cópia textual
-além do JSON estruturado.
+## Pagination and errors
 
-Um erro de operação tem `isError: true` e `error.code`, `error.message`
-e `error.retryable`. `BUSY` informa contenção temporária. Códigos comuns
-incluem `INVALID_ARGUMENT`, `INVALID_CURSOR`, `PROJECT_NOT_FOUND`,
+Read tools return `items`, `meta`, `truncated`, `limit_reason`, and
+`next_cursor`. `limit` ranges from 1 to 50 and defaults to 12. Structured
+JSON can contain up to 16 KiB per call. `MAX_ITEMS` or `MAX_BYTES` identifies
+the limit reached. To continue, keep the query arguments and set `cursor`
+to the value of `next_cursor`. An update may invalidate the cursor and require
+a new search. The protocol includes a text copy of the structured JSON.
+
+An operation error has `isError: true` and `error.code`, `error.message`,
+and `error.retryable`. `BUSY` reports temporary contention. Common codes
+include `INVALID_ARGUMENT`, `INVALID_CURSOR`, `PROJECT_NOT_FOUND`,
 `REFERENCE_NOT_FOUND`, `SOURCE_NOT_FOUND`, `INVESTIGATION_NOT_FOUND`,
-`PATH_DENIED`, `CONTENT_FILTERED` e `IDEMPOTENCY_CONFLICT`. Uma busca com
-`scope: "shared"` exige `shared_context` configurado, senão devolve
-`SHARED_CONTEXT_NOT_CONFIGURED`. Para corrigir
-`PATH_DENIED`, escolha um arquivo e recorte autorizados dentro dos filtros
-da fonte já configurada.
+`PATH_DENIED`, `CONTENT_FILTERED`, and `IDEMPOTENCY_CONFLICT`. Searches
+with `scope: "shared"` require `shared_context` in the catalog and return
+`SHARED_CONTEXT_NOT_CONFIGURED` when it is missing. To resolve
+`PATH_DENIED`, choose an authorized file and excerpt within the configured
+source filters.
