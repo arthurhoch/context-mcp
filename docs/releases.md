@@ -7,14 +7,15 @@ stdio using a catalog TOML you select.
 
 The release workflow validates the version tag, tests the packages, and publishes
 `SHA256SUMS`, GitHub build attestations, and a `server.json` manifest with a
-checksum for each bundle. The final job verifies and publishes the manifest to
-the [MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp).
+checksum for each bundle. The MCP Registry workflow verifies and publishes the
+manifest after the release.
 
 ## Use a package from `main`
 
 After a successful [CI run](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain),
-download the artifact for your VPS. Use `context-mcp-linux-x64` for `x86_64`
-or `context-mcp-linux-arm64` for `aarch64`, as reported by `uname -m`.
+download the artifact for your operating system and CPU. For a Linux VPS,
+use `context-mcp-linux-x64` for `x86_64` or `context-mcp-linux-arm64` for
+`aarch64`, as reported by `uname -m`.
 For example, download the x64 artifact with the run ID from the Actions URL.
 
 ```sh

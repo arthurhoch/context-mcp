@@ -8,9 +8,10 @@ configuration in a workspace-root `.mcp.json`. You can use the same
 
 ## Local stdio
 
-Download and extract your [release archive](https://github.com/arthurhoch/context-mcp/releases/latest).
-Create a demo catalog using the [quick start](../README.md#try-the-demo) or
-use an existing catalog. Merge this entry into `.mcp.json`.
+Download and extract your [release archive](https://github.com/arthurhoch/context-mcp/releases/latest)
+or [CI package](releases.md#use-a-package-from-main). Use your existing catalog
+or run `context-mcp demo <new-directory>` and use the returned `catalog` path.
+Merge this entry into `.mcp.json`.
 
 ```json
 {
@@ -28,8 +29,10 @@ Use absolute paths on the host that runs Copilot. On Windows, use
 `context-mcp.exe` and paths such as `C:/tools/context-mcp/context-mcp.exe`.
 Open **Chat: Open Customizations**, select **MCP Servers**, and enable
 Context MCP if needed. Accept the server trust prompt if VS Code shows one.
-In an agent session, ask Copilot to find `CONFIG-001` in `sample-app` and
-open the supporting evidence. [Manage MCP servers in VS Code](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers)
+To check a demo installation, ask Copilot to search for the error in the
+generated investigation report. Use the `project_id` returned by the demo
+and open the evidence for the verified fix.
+[Manage MCP servers in VS Code](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers)
 
 ## Self-hosted HTTP
 

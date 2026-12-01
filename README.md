@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.arthurhoch/context-mcp -->
 
-[![Latest release](https://img.shields.io/github/v/release/arthurhoch/context-mcp)](https://github.com/arthurhoch/context-mcp/releases/latest)
+[![Latest release](https://badgen.net/github/release/arthurhoch/context-mcp/stable)](https://github.com/arthurhoch/context-mcp/releases/latest)
 [![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main&event=push)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
 [![License](https://img.shields.io/github/license/arthurhoch/context-mcp)](LICENSE)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-context--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
@@ -21,21 +21,51 @@ related projects. You can also index local files or capture investigation
 evidence and export it to Markdown. Page text and revisions live in SQLite
 on the machine running the server.
 
-## Start a notebook
+## Install with an agent
 
-For the notebook and browser wiki, use a [build from this checkout](#build-from-source)
-or [download a CI package from `main`](docs/releases.md#use-a-package-from-main).
-Release archives come with instructions for their version.
+Paste this into a coding agent with terminal access.
 
-Copy [examples/notebook](examples/notebook) to a permanent directory and
-point your MCP client at its `catalog.toml`. The catalog has a `notes`
-space with no file sources to configure or index. Use the absolute path
-to the catalog when [connecting your client](#connect-your-mcp-client).
+```text
+Install Context MCP for my MCP client. Ask which client I use if you can't tell.
+Detect my OS and CPU. Choose the matching archive from the latest release
+that supports the wiki and verify it against SHA256SUMS from that release.
+Find releases at https://github.com/arthurhoch/context-mcp/releases/latest.
+If the latest release predates the wiki, use a successful CI build from main.
+Find the package instructions at
+https://github.com/arthurhoch/context-mcp/blob/main/docs/releases.md#use-a-package-from-main.
+Extract the archive to a permanent location.
 
-Once connected, ask the agent to save a page titled “Local development” in
-`notes` and list recent pages. To update it later, use its stable page
-reference to open the current revision first. The
-[MCP contract](docs/mcp.md) includes the tool calls for this workflow.
+Keep my existing client entries and catalogs. For a fresh install, run
+context-mcp demo <new-directory>. Use the catalog and project_id returned by
+the command. Run context-mcp --config <catalog.toml> validate and index the
+demo project with context-mcp --config <catalog.toml> index <project_id>.
+Register context-mcp --config <catalog.toml> serve over stdio with absolute
+paths to the executable and catalog.
+
+After reconnecting the client, run list_projects. For a demo installation,
+search for the error in the generated investigation report and open the
+evidence for the verified fix. If the client needs a restart, give me the
+check to run.
+```
+
+## Add a project with an agent
+
+```text
+Add one project to my Context MCP catalog. Ask which catalog to use, what
+stable project ID and description to give it, and which directories to index.
+If the catalog is on a VPS, use source paths on that server. For a notebook
+without file sources, use a build that includes examples/notebook.
+
+Use the matching example in examples/ as a template and keep all existing
+projects and settings. Add the project TOML under projects_dir. Run
+context-mcp --config <catalog.toml> validate. If the project has file sources,
+run context-mcp --config <catalog.toml> index <project_id>. If I use project
+hooks, set project_id in the workspace's .context-mcp.toml. Reload the MCP
+server and confirm that list_projects includes the new ID.
+```
+
+The [catalog guide](docs/operacao.md#catálogo) covers source filters, shared
+context and related projects.
 
 ## Download and run
 
@@ -52,6 +82,22 @@ Choose a platform-specific `.mcpb` asset if your client supports MCP bundles.
 The bundle launches the server over stdio and prompts for a catalog TOML.
 See the [download verification guide](docs/releases.md#verify-a-download) for
 checksums and GitHub build attestations.
+
+### Start a notebook
+
+For the notebook and browser wiki, use a [build from this checkout](#build-from-source)
+or [download a CI package from `main`](docs/releases.md#use-a-package-from-main).
+Release archives come with instructions for their version.
+
+Copy [examples/notebook](examples/notebook) to a permanent directory and
+point your MCP client at its `catalog.toml`. The catalog has a `notes`
+space with no file sources to configure or index. Use the absolute path
+to the catalog when [connecting your client](#connect-your-mcp-client).
+
+Once connected, ask the agent to save a page titled “Local development” in
+`notes` and list recent pages. To update it later, use its stable page
+reference to open the current revision first. The
+[MCP contract](docs/mcp.md) includes the tool calls for this workflow.
 
 ### Try the demo
 
@@ -81,6 +127,11 @@ To export an investigation, use its UUID from the demo output or
 
 ## Connect your MCP client
 
+### GitHub Copilot in VS Code
+
+Use the [Copilot setup guide](docs/copilot.md) for local stdio or for a
+self-hosted server authenticated with an environment variable.
+
 ### Codex
 
 Use the absolute path to your catalog and open a new chat after registration.
@@ -105,11 +156,6 @@ Merge this entry into `~/.cursor/mcp.json` for all workspaces or
   }
 }
 ```
-
-### GitHub Copilot in VS Code
-
-Use the [Copilot setup guide](docs/copilot.md) for local stdio or for a
-self-hosted server authenticated with an environment variable.
 
 ## Self-host and enable personal memory
 
