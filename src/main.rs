@@ -12,11 +12,13 @@ mod model;
 mod page;
 mod personal;
 mod policy;
+mod projects;
 mod remote;
 mod rules;
 mod search;
 mod source;
 mod storage;
+mod tickets;
 mod tokens;
 mod wiki;
 
@@ -142,9 +144,14 @@ async fn run(cli: Cli) -> Result<()> {
                         )
                     })?;
                 }
-                return print_json(
-                    &json!({"valid": true, "projects": catalog.projects.keys().collect::<Vec<_>>()}),
-                );
+                let project_ids: Vec<_> = match Storage::read_if_present(&catalog.storage)? {
+                    Some(conn) => projects::list(&conn, &catalog)?
+                        .into_iter()
+                        .map(|project| project.id.clone())
+                        .collect(),
+                    None => catalog.projects.keys().cloned().collect(),
+                };
+                return print_json(&json!({"valid": true, "projects": project_ids}));
             }
             match command {
                 Command::Serve => {
@@ -170,9 +177,9 @@ async fn run(cli: Cli) -> Result<()> {
                     project_id,
                     rebuild,
                 } => {
-                    let project = catalog.project(&project_id)?;
+                    let project = projects::resolve_existing(&catalog, &project_id)?;
                     let storage = Storage::initialize(&catalog.storage)?;
-                    print_json(&index::update(&mut storage.connect()?, project, rebuild)?)
+                    print_json(&index::update(&mut storage.connect()?, &project, rebuild)?)
                 }
                 Command::Backup { destination } => {
                     Storage::backup(&catalog.storage, &destination)?;
@@ -182,12 +189,12 @@ async fn run(cli: Cli) -> Result<()> {
                     project_id,
                     investigation_id,
                 } => {
-                    let project = catalog.project(&project_id)?;
                     let mut conn = Storage::read_existing(&catalog.storage)?;
                     let view = conn.transaction()?;
+                    let project = projects::resolve(&view, &catalog, &project_id)?;
                     export::investigation(
                         &view,
-                        project,
+                        &project,
                         &investigation_id,
                         &mut io::stdout().lock(),
                     )

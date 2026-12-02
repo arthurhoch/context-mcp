@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- Create projects and manage wiki pages, business rules, tickets, and search
+  relationships through MCP. The SQLite catalog supports a shared space and
+  direct project links without per-project configuration files.
+- Browse pages and their revisions, effective rules, and tickets by status
+  in the authenticated HTML wiki.
+- Search wiki pages in both directions between Portuguese and English with
+  a built-in vocabulary. Existing pages are searchable without reindexing.
+- Share one revocable token across your computers. Codex and Cursor hooks
+  load updated rules and coordinate work on the same ticket.
+- Migrate existing project SQLite databases on startup. Preserve project
+  records and search settings in backup and restore.
+
 ## 0.2.0
 
 - Add private personal profiles with preferences, learnings, and engineering

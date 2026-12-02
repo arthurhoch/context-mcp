@@ -11,7 +11,7 @@ use crate::{
     config::{Catalog, valid_id},
     error::{Error, Result},
     policy::check_text,
-    remote,
+    projects, remote,
     storage::{open_database, private_dir},
 };
 
@@ -304,7 +304,7 @@ fn save_entry(catalog: &Catalog, conn: &Connection, profile: &str, entry: &Entry
         validate_id(language)?;
     }
     if let Some(project_id) = &entry.project_id {
-        catalog.project(project_id)?;
+        projects::resolve_existing(catalog, project_id)?;
     }
     check_text(&entry.text, MAX_ENTRY_BYTES, "personal memory text")?;
     conn.execute(

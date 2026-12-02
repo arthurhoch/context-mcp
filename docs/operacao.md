@@ -6,13 +6,22 @@
 
 Pass `--config <catalog.toml>` to `validate`, `index`, `serve`, `export`, and
 `backup`. Use the same catalog for [`serve-http` and token management](proxy.md).
-The [agent hooks](agentes.md) use business rules from the catalog. Global
-fields are `config_version = 1`, `projects_dir`, and `storage_dir`. Put
-`storage_dir` on a local disk outside repositories and indexed roots. Each
-`.toml` file in `projects_dir` declares a stable `id`, a `description`, and up
-to 12 `[[sources]]` blocks with `id`, `root`, `kind`, `include`, and optional
-`exclude` and `version` fields. IDs start with a lowercase ASCII letter or
-digit, may include hyphens and underscores, and can be up to 48 bytes long.
+The [agent hooks](agentes.md) load effective rules from SQLite and the
+operator's catalog. A minimal catalog uses `config_version = 1` and
+`storage_dir`. Put `storage_dir` on a local disk outside repositories and
+indexed roots. Create [projects](mcp.md#create-a-project), publish
+[business rules](mcp.md#business-rules), and manage [tickets](mcp.md#tickets)
+with MCP. These records and the [search configuration](mcp.md#shared-context-and-related-projects)
+share `context.sqlite3` with wiki pages.
+
+`projects_dir` is optional. Set it for file sources or existing
+operator-managed rules. Each `.toml` file in that directory declares a
+stable `id`, a `description`, and up to 12 `[[sources]]`
+blocks with `id`, `root`, `kind`, `include`, and optional `exclude` and
+`version` fields. IDs start with a lowercase ASCII letter or digit, may
+include hyphens and underscores, and can be up to 48 bytes long.
+Use the same ID to add operator-managed configuration to an existing wiki
+project. Its stored pages and investigations continue to use that ID.
 
 Relative paths resolve from the directory of the TOML file where they appear.
 Paths may contain spaces. Use native paths and `/` in globs. On Windows,
@@ -28,39 +37,27 @@ example `["**/arquivos-antigos", "**/arquivos-antigos/**"]`.
 | [Windows](../examples/catalog-windows/catalog.toml) | [app-example](../examples/catalog-windows/projects/app-example.toml) and [worker-example](../examples/catalog-windows/projects/worker-example.toml) use sample paths. |
 | [macOS/Linux](../examples/catalog-macos/catalog.toml) | Sample [code and documentation](../examples/catalog-macos/projects/app.toml) sources. On Linux, use paths such as `/home/example/projects/app/src`. |
 
-A project can contain only pages stored in SQLite. For logs, configure a
-root and select files with `kind = "logs"`. [Demo configuration](../examples/demo/sample-app.toml)
+A project can use SQLite records without file sources. For logs, configure
+a root and select files with `kind = "logs"`.
+[Demo configuration](../examples/demo/sample-app.toml)
 
 <a name="contexto-geral-e-projetos-relacionados"></a>
 
 ### Shared context and related projects
 
-Set the ID of a catalog project in the global TOML.
+For a new notebook, register a project such as `general` for team guides and
+cross-project decisions. Set it as shared context through MCP and use its
+project ID when saving pages there. Use the same [MCP action](mcp.md#shared-context-and-related-projects)
+to set each project's direct links. Clients with server access can also target
+any project directly. To publish an effective rule for all projects, use the
+[`save_rule` action with global scope](mcp.md#business-rules).
 
-```toml
-shared_context = "geral"
-```
-
-Use `geral` for coding standards, decisions that apply across projects, and
-operational guides. It accepts sources like any project and can consist
-entirely of entries stored in SQLite. To search its documents, index its
-sources with `context-mcp --config catalog.toml index geral`. To record a
-decision that applies across projects, pass `project_id = "geral"` to
-`record_context`.
-
-In a project's TOML file, list up to 12 other projects before the
-`[[sources]]` blocks to include them in its searches.
-
-```toml
-related_projects = ["tools"]
-```
-
-Each relationship applies in the direction specified. Search follows only
-direct relationships and includes the shared context once. Both fields are
-optional. Restart the servers to load catalog changes. Each project has its
-own sources, versions, references, and entries. Clients with server access
-can target any project in the catalog directly. Relationships define the
-default search scope. [Shared context example](../examples/demo/geral.toml) · [Related projects example](../examples/demo/sample-app.toml)
+Existing installations can keep `shared_context` in the global catalog and
+`related_projects` in project TOML. They supply the defaults until the
+corresponding setting is saved in SQLite. An explicit clear in SQLite also
+takes precedence over the TOML value. Search uses links whose targets are
+currently registered. A server restart reloads edits to the TOML catalog.
+[Global catalog example](../examples/demo/catalog.toml) · [Project TOML example](../examples/demo/sample-app.toml)
 
 Run the following in Windows PowerShell with the Rust toolchain and native
 C tools installed.
@@ -165,7 +162,8 @@ excerpts.
 Use new directories with existing parents. SQLite's `VACUUM INTO` takes a
 consistent snapshot, including commits present in the WAL. `restore` checks
 the backup's identity, schema version, and basic integrity before writing
-the restored database. Snapshots contain project memory, evidence, and the
+the restored database. Snapshots contain SQLite-managed projects, search
+configuration, business rules, tickets, project memory, evidence, and the
 search index. Use a [separate profile backup](memoria-pessoal.md#access-and-backup)
 for personal memory. Keep the TOML files so you can reopen the same catalog.
 Sources remain on the filesystem. If they move, update the roots and reindex.

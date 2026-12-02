@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::Catalog,
     error::{Error, Result},
-    personal,
+    personal, projects,
     rules::{self, Rule},
     storage::{open_database, private_dir},
 };
@@ -74,11 +74,15 @@ pub enum Lease {
 }
 
 pub fn resolve(catalog: &Catalog, request: Request, profile: Option<&str>) -> Result<AgentContext> {
-    let project = request
-        .project_id
-        .as_deref()
-        .map(|id| catalog.project(id))
-        .transpose()?;
+    let project_id = request.project_id.as_deref();
+    let rules = if matches!(request.action, Action::Release { .. }) {
+        if let Some(id) = project_id {
+            projects::resolve_existing(catalog, id)?;
+        }
+        Vec::new()
+    } else {
+        rules::for_hook(catalog, project_id)?
+    };
     personal::validate_languages(&request.languages)?;
     let personal = match (profile, &request.action) {
         (
@@ -105,31 +109,26 @@ pub fn resolve(catalog: &Catalog, request: Request, profile: Option<&str>) -> Re
         } => {
             validate_key(&owner)?;
             validate_key(&task)?;
-            match project {
-                Some(project) => claim(&catalog.storage, &project.id, client, &owner, &task)?,
+            match project_id {
+                Some(id) => claim(&catalog.storage, id, client, &owner, &task)?,
                 None => Lease::Ready,
             }
         }
         Action::Release { owner } => {
             validate_key(&owner)?;
-            if let Some(project) = project {
+            if let Some(id) = project_id {
                 connect(&catalog.storage)?.execute(
                     "DELETE FROM agent_leases WHERE project_id=?1 AND owner=?2",
-                    params![project.id, owner],
+                    params![id, owner],
                 )?;
             }
             Lease::Released
         }
     };
     let load = matches!(lease, Lease::Ready | Lease::Claimed);
-    let rules = if load {
-        rules::effective(catalog, project)
-    } else {
-        Vec::new()
-    };
     Ok(AgentContext {
         project_id: request.project_id,
-        rules,
+        rules: if load { rules } else { Vec::new() },
         lease,
         personal: if load { personal } else { None },
     })

@@ -67,8 +67,9 @@ catalog=/home/contextmcp/config/catalog.toml
 "$bin" --config "$catalog" token list
 ```
 
-`create` prints the secret once in the `token` field. Save it on the
-corresponding computer. To revoke it, pass the `token_id` from `list` to
+`create` prints the secret once in the `token` field. You can use one token
+on several computers or issue separate tokens for individual revocation.
+To revoke a token, pass its `token_id` from `list` to
 `token revoke`.
 
 ```sh

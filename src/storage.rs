@@ -7,11 +7,17 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    projects, rules, tickets,
+};
 
 const DB_FILE: &str = "context.sqlite3";
 const APPLICATION_ID: i64 = 0x4354_584D;
-const SCHEMA_VERSION: i64 = 1;
+pub(crate) const LEGACY_SCHEMA_VERSION: i64 = 1;
+const PROJECTS_SCHEMA_VERSION: i64 = 2;
+pub(crate) const MANAGED_KNOWLEDGE_SCHEMA_VERSION: i64 = 3;
+pub(crate) const PROJECT_SEARCH_SCHEMA_VERSION: i64 = 4;
 const BUSY_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
@@ -52,6 +58,14 @@ impl Storage {
         let conn = storage.connect_with(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         verify_header(&conn)?;
         Ok(conn)
+    }
+
+    pub fn read_if_present(directory: &Path) -> Result<Option<Connection>> {
+        match fs::symlink_metadata(directory.join(DB_FILE)) {
+            Ok(_) => Self::read_existing(directory).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn connect_with(&self, flags: OpenFlags) -> Result<Connection> {
@@ -102,20 +116,29 @@ fn initialize(conn: &mut Connection) -> Result<()> {
     {
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let app: i64 = transaction.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let version: i64 =
-            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if app == 0 && version == 0 {
-            let count: i64 =
-                transaction
-                    .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-            if count != 0 {
-                return Err(incompatible());
+        let version = schema_version(&transaction)?;
+        match (app, version) {
+            (0, 0)
+                if transaction.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                    row.get::<_, i64>(0)
+                })? == 0 =>
+            {
+                transaction.execute_batch(include_str!("schema.sql"))?;
+                transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
             }
-            transaction.execute_batch(include_str!("schema.sql"))?;
-            transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
-            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        } else {
-            verify_header(&transaction)?;
+            (APPLICATION_ID, LEGACY_SCHEMA_VERSION..=PROJECT_SEARCH_SCHEMA_VERSION) => {}
+            _ => return Err(incompatible()),
+        }
+        if version < PROJECTS_SCHEMA_VERSION {
+            transaction.execute_batch(projects::SCHEMA)?;
+        }
+        if version < MANAGED_KNOWLEDGE_SCHEMA_VERSION {
+            transaction.execute_batch(rules::SCHEMA)?;
+            transaction.execute_batch(tickets::SCHEMA)?;
+        }
+        if version < PROJECT_SEARCH_SCHEMA_VERSION {
+            transaction.execute_batch(projects::SEARCH_SCHEMA)?;
+            transaction.pragma_update(None, "user_version", PROJECT_SEARCH_SCHEMA_VERSION)?;
         }
         transaction.commit()?;
     }
@@ -135,11 +158,19 @@ fn initialize(conn: &mut Connection) -> Result<()> {
 
 fn verify_header(conn: &Connection) -> Result<()> {
     let app: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if app != APPLICATION_ID || version != SCHEMA_VERSION {
+    if app != APPLICATION_ID
+        || !matches!(
+            schema_version(conn)?,
+            LEGACY_SCHEMA_VERSION..=PROJECT_SEARCH_SCHEMA_VERSION
+        )
+    {
         return Err(incompatible());
     }
     Ok(())
+}
+
+pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
 fn incompatible() -> Error {

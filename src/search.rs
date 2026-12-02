@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+mod vocabulary;
+
+use std::{borrow::Cow, collections::HashSet};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -11,6 +13,7 @@ use crate::{
     model::{IndexState, ProjectIndex, SearchHit, SearchMeta, SearchRequest, SearchScope},
     page::{Page, Window, serialization_error},
     policy::{check_text, prefix},
+    projects,
 };
 
 const MATCHES: &str = "
@@ -26,8 +29,11 @@ const MATCHES: &str = "
                bm25(entry_fts, 2.0, 3.0, 5.0, 2.0, 1.0) AS score
         FROM entry_fts JOIN entries e ON e.seq=entry_fts.rowid
         JOIN search_projects p ON p.project_id=e.project_id
-        WHERE entry_fts MATCH ?1 AND (?4 IS NULL OR e.version=?4)
+        WHERE entry_fts MATCH ?11 AND (?4 IS NULL OR e.version=?4)
           AND (?9 IS NULL OR e.kind=?9)
+          AND (e.kind='note' OR ?1=?11 OR e.seq IN (
+              SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?1
+          ))
           AND (e.kind <> 'note' OR NOT EXISTS (
               SELECT 1 FROM entries newer WHERE newer.investigation_id=e.investigation_id
                 AND newer.kind='note' AND newer.seq>e.seq
@@ -72,7 +78,10 @@ const MATCHES: &str = "
                 WHEN 'contradiction' THEN 20
                 WHEN 'decision' THEN 16
                 ELSE 8
-            END AS relevance
+            END
+            + CASE WHEN kind<>'note' OR ?12 IS NULL THEN 0
+                   WHEN id IN (SELECT rowid FROM entry_fts WHERE entry_fts MATCH ?12) THEN 12
+                   ELSE 0 END AS relevance
         FROM matching_entries
         UNION ALL
         SELECT 0, id, project_id, scope_order, score, relevance FROM one_chunk_per_file WHERE choice=1
@@ -127,7 +136,7 @@ pub fn search(
     if let Some(version) = &request.version {
         check_text(version, 100, "version")?;
     }
-    let projects = search_projects(catalog, project, request.scope)?;
+    let targets = search_projects(conn, catalog, project, request.scope)?;
     let kind = request.kind.map(|kind| kind.as_str());
     let search_files = terms.is_some() && kind.is_none();
 
@@ -140,13 +149,13 @@ pub fn search(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let origin = index_status(conn, project, search_files)?;
-    let searched_projects = projects
+    let searched_projects = targets
         .into_iter()
         .map(|target| {
             if target.id == project.id {
                 Ok(origin.clone())
             } else {
-                index_status(conn, target, search_files)
+                index_status(conn, &target, search_files)
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -177,6 +186,9 @@ pub fn search(
             kind,
             &targets,
             corpus,
+            terms
+                .as_ref()
+                .map(|terms| (&terms.pages, &terms.translated_all)),
         ),
     )?;
     let mut statement = conn.prepare(if terms.is_some() {
@@ -192,7 +204,7 @@ pub fn search(
         ))
     };
     let matches = match &terms {
-        Some((any, all, phrase)) => {
+        Some(terms) => {
             let name = request
                 .query
                 .as_deref()
@@ -202,16 +214,18 @@ pub fn search(
                 .to_ascii_lowercase();
             statement.query_map(
                 params![
-                    any,
-                    all,
+                    terms.any,
+                    terms.all,
                     targets,
                     request.version,
                     name,
                     window.fetch(),
                     window.offset,
-                    phrase,
+                    terms.phrase,
                     kind,
                     include_files,
+                    terms.pages,
+                    terms.translated_all,
                 ],
                 read_match,
             )?
@@ -229,21 +243,22 @@ pub fn search(
     };
 
     let mut result = Vec::new();
-    let match_expression = terms.as_ref().map(|(any, _, _)| any);
     for hit in matches {
         let (entry, id, project_id) = hit?;
         let hit = if entry {
-            let (entry_id, investigation_id, recorded_at, detail, excerpt) = conn
-                .prepare_cached(ENTRY_HIT)?
-                .query_row(params![id, match_expression], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get(2)?,
-                        stored_json::<EntrySummary>(row, 3)?,
-                        row.get::<_, Option<String>>(4)?,
-                    ))
-                })?;
+            let (entry_id, investigation_id, recorded_at, detail, excerpt) =
+                conn.prepare_cached(ENTRY_HIT)?.query_row(
+                    params![id, terms.as_ref().map(|terms| &terms.pages)],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get(2)?,
+                            stored_json::<EntrySummary>(row, 3)?,
+                            row.get::<_, Option<String>>(4)?,
+                        ))
+                    },
+                )?;
             let preview = excerpt.and_then(|excerpt| note_preview(&excerpt, &detail.summary));
             SearchHit::Entry {
                 project_id,
@@ -259,8 +274,9 @@ pub fn search(
                 evidence: evidence_links(conn, &entry_id)?,
             }
         } else {
-            conn.prepare_cached(FILE_HIT)?
-                .query_row(params![id, match_expression], |row| {
+            conn.prepare_cached(FILE_HIT)?.query_row(
+                params![id, terms.as_ref().map(|terms| &terms.any)],
+                |row| {
                     let body = row.get_ref(5)?.as_str()?;
                     Ok(SearchHit::IndexedFile {
                         project_id,
@@ -272,7 +288,8 @@ pub fn search(
                         end_line: row.get(4)?,
                         preview: prefix(body, 440).to_owned(),
                     })
-                })?
+                },
+            )?
         };
         result.push(hit);
     }
@@ -289,18 +306,29 @@ fn note_preview(excerpt: &str, title: &str) -> Option<String> {
 }
 
 fn search_projects<'a>(
+    conn: &Connection,
     catalog: &'a Catalog,
     origin: &'a Project,
     scope: SearchScope,
-) -> Result<Vec<&'a Project>> {
+) -> Result<Vec<Cow<'a, Project>>> {
+    if matches!(scope, SearchScope::Project) {
+        return Ok(vec![Cow::Borrowed(origin)]);
+    }
+
+    let settings = projects::search_scope(conn, catalog, origin)?;
     let mut targets = Vec::new();
-    if matches!(scope, SearchScope::All | SearchScope::Project) {
-        targets.push(origin);
+    if matches!(scope, SearchScope::All) {
+        targets.push(Cow::Borrowed(origin));
     }
     if matches!(scope, SearchScope::All | SearchScope::Shared) {
-        match &catalog.shared_context {
-            Some(id) if !targets.iter().any(|project| project.id == *id) => {
-                targets.push(catalog.project(id)?);
+        match settings.shared_context {
+            Some(id) if id == origin.id => {
+                if targets.is_empty() {
+                    targets.push(Cow::Borrowed(origin));
+                }
+            }
+            Some(id) => {
+                targets.push(projects::resolve(conn, catalog, &id)?);
             }
             None if matches!(scope, SearchScope::Shared) => {
                 return Err(Error::new(
@@ -312,9 +340,9 @@ fn search_projects<'a>(
         }
     }
     if matches!(scope, SearchScope::All | SearchScope::Related) {
-        for id in &origin.related_projects {
-            if !targets.iter().any(|project| project.id == *id) {
-                targets.push(catalog.project(id)?);
+        for id in settings.related_projects {
+            if !targets.iter().any(|project| project.id == id) {
+                targets.push(projects::resolve(conn, catalog, &id)?);
             }
         }
     }
@@ -345,7 +373,15 @@ fn index_status(conn: &Connection, project: &Project, search_files: bool) -> Res
     ))
 }
 
-fn query_terms(text: &str) -> Result<(String, String, String)> {
+struct QueryTerms {
+    any: String,
+    all: String,
+    phrase: String,
+    pages: String,
+    translated_all: Option<String>,
+}
+
+fn query_terms(text: &str) -> Result<QueryTerms> {
     let mut seen = HashSet::new();
     let terms: Vec<_> = text
         .split(|c: char| !c.is_alphanumeric())
@@ -408,23 +444,38 @@ fn query_terms(text: &str) -> Result<(String, String, String)> {
     ];
     let mut useful: Vec<_> = terms
         .iter()
-        .filter(|term| !STOP.contains(&term.as_str()))
-        .filter(|term| seen.insert(term.as_str()))
+        .map(String::as_str)
+        .filter(|term| !STOP.contains(term))
+        .filter(|term| seen.insert(*term))
         .collect();
     if useful.is_empty() {
-        useful.extend(terms.iter());
+        useful.extend(terms.iter().map(String::as_str));
     }
     if useful.is_empty() {
         return Err(Error::invalid(
             "query must contain at least one word or identifier.",
         ));
     }
-    let quoted: Vec<_> = useful
-        .into_iter()
-        .take(32)
-        .map(|term| format!("\"{term}\""))
-        .collect();
-    let literal: Vec<_> = terms.iter().take(32).map(String::as_str).collect();
+    useful.truncate(32);
+    let quoted: Vec<_> = useful.iter().map(|term| format!("\"{term}\"")).collect();
+    let phrase_words = &terms[..terms.len().min(32)];
+    let literal: Vec<_> = phrase_words.iter().map(String::as_str).collect();
     let phrase = format!("\"{}\"", literal.join(" "));
-    Ok((quoted.join(" OR "), quoted.join(" AND "), phrase))
+    let any = quoted.join(" OR ");
+    let groups = vocabulary::translation_groups(phrase_words, &useful);
+    let (pages, translated_all) = if groups.is_empty() {
+        (any.clone(), None)
+    } else {
+        (
+            format!("{any} OR {}", groups.join(" OR ")),
+            Some(groups.join(" AND ")),
+        )
+    };
+    Ok(QueryTerms {
+        any,
+        all: quoted.join(" AND "),
+        phrase,
+        pages,
+        translated_all,
+    })
 }

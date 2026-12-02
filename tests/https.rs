@@ -433,7 +433,7 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
             "tools/call",
             json!({"name":"record_context","arguments":{
                 "project_id":"tools","idempotency_key":"site-related",
-                "summary":"Related guide","body":"UniqueMarker"
+                "summary":"Retention policy","body":"UniqueMarker"
             }}),
         )
         .bearer_auth(secret)
@@ -448,7 +448,7 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
     let page_url = format!("{base}/wiki/sample-app/{id}");
     let project = client
         .get(format!("{base}/wiki/sample-app"))
-        .query(&[("q", "UniqueMarker")])
+        .query(&[("q", "UniqueMarker"), ("scope", "project")])
         .basic_auth("wiki", Some(secret))
         .send()
         .await
@@ -460,10 +460,10 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
     assert!(navigation.contains("&lt;script&gt;"));
     assert!(!navigation.contains("<script>"));
     assert!(!navigation.contains("Draft guide"));
-    assert!(!navigation.contains("Related guide"));
+    assert!(!navigation.contains("Retention policy"));
     let combined = client
         .get(format!("{base}/wiki/sample-app"))
-        .query(&[("q", "UniqueMarker"), ("scope", "all")])
+        .query(&[("q", "UniqueMarker")])
         .basic_auth("wiki", Some(secret))
         .send()
         .await
@@ -475,6 +475,50 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
             .unwrap()
             .contains(&format!("/wiki/tools/{related_id}"))
     );
+    let translated = client
+        .get(format!("{base}/wiki/sample-app"))
+        .query(&[("q", "política de retenção")])
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(translated.status(), StatusCode::OK);
+    let translated = translated.text().await.unwrap();
+    assert!(translated.contains(&format!(
+        "href=\"/wiki/tools/{related_id}\">Retention policy</a>"
+    )));
+
+    let portuguese = result(
+        request(
+            &client,
+            &endpoint,
+            "tools/call",
+            json!({"name":"record_context","arguments":{
+                "project_id":"tools","idempotency_key":"site-retention-pt",
+                "summary":"Descarte de arquivos","body":"Políticas de retenção definem o prazo do arquivo."
+            }}),
+        )
+        .bearer_auth(secret)
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let portuguese_id = portuguese["structuredContent"]["investigation_id"]
+        .as_str()
+        .unwrap();
+    let reverse = client
+        .get(format!("{base}/wiki/sample-app"))
+        .query(&[("q", "retention policies")])
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reverse.status(), StatusCode::OK);
+    let reverse = reverse.text().await.unwrap();
+    let translated_link = format!("href=\"/wiki/tools/{portuguese_id}\">Descarte de arquivos</a>");
+    assert_eq!(reverse.matches(&translated_link).count(), 1);
+    assert!(reverse.contains("Políticas de retenção"));
 
     let page = client
         .get(&page_url)
@@ -543,6 +587,271 @@ async fn html_wiki_reads_the_same_pages_as_mcp_with_revocable_authentication() {
 }
 
 #[tokio::test]
+async fn html_wiki_shows_managed_projects_and_current_documents_without_restarting() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("catalog.toml");
+    fs::write(&config, "config_version = 1\nstorage_dir = \"data\"\n").unwrap();
+    let token = cli(&config, &["token", "create", "studio-wiki"]);
+    let secret = token["token"].as_str().unwrap();
+    let ca = certificates(root.path());
+    let (mut server, endpoint) = start(&config, root.path(), true).await;
+    let base = endpoint.strip_suffix("/mcp").unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .add_root_certificate(ca)
+        .build()
+        .unwrap();
+
+    let read = async |path: &str| {
+        let response = client
+            .get(format!("{base}{path}"))
+            .basic_auth("wiki", Some(secret))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.text().await.unwrap()
+    };
+    let record = async |arguments: Value| {
+        let response = result(
+            request(
+                &client,
+                &endpoint,
+                "tools/call",
+                json!({"name":"record_context","arguments":arguments}),
+            )
+            .bearer_auth(secret)
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(response["isError"], false, "{response}");
+        response["structuredContent"].clone()
+    };
+
+    assert!(read("/wiki/").await.contains("No projects yet"));
+    record(json!({
+        "action":"create_project",
+        "project_id":"studio",
+        "description":"A <studio> & documentation"
+    }))
+    .await;
+    let empty_project = read("/wiki/").await;
+    assert!(empty_project.contains("href=\"/wiki/studio\""));
+    assert!(empty_project.contains("A &lt;studio&gt; &amp; documentation"));
+    assert!(empty_project.contains("No pages yet"));
+
+    let draft = record(json!({
+        "project_id":"studio",
+        "idempotency_key":"studio-draft",
+        "summary":"Draft schedule",
+        "body":"Initial instructions."
+    }))
+    .await;
+    record(json!({
+        "project_id":"studio",
+        "idempotency_key":"studio-current",
+        "investigation_id":draft["investigation_id"],
+        "supersedes":draft["entry_id"],
+        "summary":"Schedule & rollout",
+        "body":"Current instructions."
+    }))
+    .await;
+
+    let page_id = draft["investigation_id"].as_str().unwrap();
+    let page_path = format!("/wiki/studio/{page_id}");
+    let link = format!("href=\"{page_path}\">Schedule &amp; rollout</a>");
+    let overview = read("/wiki/").await;
+    assert!(overview.contains("1 page · Latest page"));
+    assert!(overview.contains(&link));
+    assert!(!overview.contains("Draft schedule"));
+    assert!(read("/wiki/studio").await.contains(&link));
+    assert!(read(&page_path).await.contains("Current instructions."));
+
+    let entry_id = draft["entry_id"].as_str().unwrap();
+    let revision = read(&format!("/wiki/studio/revision/{entry_id}")).await;
+    assert!(revision.contains("Initial instructions."));
+
+    let mut linked_pages = Vec::new();
+    for (id, title) in [
+        ("general", "Fixture Handbook"),
+        ("tools", "Tooling Handbook"),
+    ] {
+        record(json!({"action":"create_project","project_id":id,"description":"Documentation fixture"})).await;
+        let page = record(json!({"project_id":id,"idempotency_key":"handbook","summary":title,"body":"Synthetic handbook"})).await;
+        linked_pages.push(format!(
+            "href=\"/wiki/{id}/{}\">{title}</a>",
+            page["investigation_id"].as_str().unwrap()
+        ));
+    }
+    record(
+        json!({"action":"configure_project_search","project_id":"studio",
+        "shared_context":"general","related_projects":["tools"]}),
+    )
+    .await;
+    let automatic = read("/wiki/studio?q=Handbook").await;
+    let restricted = read("/wiki/studio?q=Handbook&scope=project").await;
+    for link in linked_pages {
+        assert!(automatic.contains(&link));
+        assert!(!restricted.contains(&link));
+    }
+    assert!(restricted.contains("value=\"project\" checked"));
+    server.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn html_wiki_browses_current_rules_and_project_tickets_saved_through_mcp() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("catalog.toml");
+    fs::write(&config, "config_version = 1\nstorage_dir = \"data\"\n").unwrap();
+    let token = cli(&config, &["token", "create", "rules-and-tickets-wiki"]);
+    let secret = token["token"].as_str().unwrap();
+    let ca = certificates(root.path());
+    let (mut server, endpoint) = start(&config, root.path(), true).await;
+    let base = endpoint.strip_suffix("/mcp").unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .add_root_certificate(ca)
+        .build()
+        .unwrap();
+    let read = async |path: &str| {
+        let response = client
+            .get(format!("{base}{path}"))
+            .basic_auth("wiki", Some(secret))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.text().await.unwrap()
+    };
+    let record = async |arguments: Value| {
+        let response = result(
+            request(
+                &client,
+                &endpoint,
+                "tools/call",
+                json!({"name":"record_context","arguments":arguments}),
+            )
+            .bearer_auth(secret)
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(response["isError"], false, "{response}");
+    };
+
+    for project_id in ["studio", "office"] {
+        record(json!({
+            "action":"create_project","project_id":project_id,"description":"Wiki fixture"
+        }))
+        .await;
+    }
+    record(json!({
+        "action":"save_rule","rule_id":"review",
+        "scope":"global","text":"Review & <preview> all changes."
+    }))
+    .await;
+    record(json!({
+        "action":"save_rule","rule_id":"labels",
+        "scope":"public","project_id":"studio","text":"Use accessible labels."
+    }))
+    .await;
+    record(json!({
+        "action":"save_rule","rule_id":"schedule",
+        "scope":"project","project_id":"studio","text":"Studio scheduling rule."
+    }))
+    .await;
+
+    let home = read("/wiki/").await;
+    assert!(home.contains("href=\"/wiki/-/rules\""));
+    let denied = client
+        .get(format!("{base}/wiki/-/rules"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    for path in ["/wiki/-/rules", "/wiki/office/rules"] {
+        let rules = read(path).await;
+        assert!(rules.contains("Review &amp; &lt;preview&gt; all changes."));
+        assert!(rules.contains("Use accessible labels."));
+        assert!(!rules.contains("Studio scheduling rule."));
+    }
+    let studio = read("/wiki/studio").await;
+    assert!(studio.contains("href=\"/wiki/studio/rules\""));
+    assert!(studio.contains("href=\"/wiki/studio/tickets\""));
+    let rules = read("/wiki/studio/rules").await;
+    assert!(rules.contains("Studio scheduling rule."));
+    assert!(rules.contains("Use accessible labels."));
+    assert!(rules.contains("Review &amp; &lt;preview&gt; all changes."));
+    record(json!({
+        "action":"save_rule","rule_id":"labels","scope":"public","project_id":"studio",
+        "text":"Use accessible names on controls.","expected_revision":1
+    }))
+    .await;
+    let rules = read("/wiki/-/rules").await;
+    assert!(rules.contains("Use accessible names on controls."));
+    assert!(rules.contains("Revision 2"));
+    assert!(!rules.contains("Use accessible labels."));
+
+    record(json!({
+        "action":"save_ticket","project_id":"studio","ticket_id":"..",
+        "title":"Schedule & review","body":"Check <schedule> at the studio.","status":"open"
+    }))
+    .await;
+    for number in 1..=12 {
+        record(json!({
+            "action":"save_ticket","project_id":"studio","ticket_id":format!("fixture-{number}"),
+            "title":format!("Fixture ticket {number}"),"body":"","status":"open"
+        }))
+        .await;
+    }
+
+    let first = read("/wiki/studio/tickets?status=open").await;
+    assert!(first.contains("Fixture ticket 12"));
+    assert!(!first.contains("Schedule &amp; review"));
+    let (before_link, _) = first.split_once("\">More tickets</a>").unwrap();
+    let (_, url) = before_link.rsplit_once("href=\"").unwrap();
+    let continuation = url.replace("&amp;", "&");
+    let second = read(&continuation).await;
+    let ticket_path = "/wiki/studio/ticket?ticket_id=..";
+    assert!(second.contains(&format!("href=\"{ticket_path}\"")));
+    assert!(second.contains("Schedule &amp; review"));
+    assert!(second.contains("Previous tickets"));
+    let ticket = read(ticket_path).await;
+    assert!(ticket.contains("Check &lt;schedule&gt; at the studio."));
+    assert!(ticket.contains("Open · Revision 1"));
+
+    record(json!({
+        "action":"save_ticket","project_id":"studio","ticket_id":"..",
+        "title":"Schedule & review","body":"Schedule verified.","status":"done",
+        "expected_revision":1
+    }))
+    .await;
+
+    let restarted = read(&continuation).await;
+    assert!(restarted.contains("Tickets changed. Showing the first page again."));
+    assert!(!restarted.contains("Schedule &amp; review"));
+    let done = read("/wiki/studio/tickets?status=done").await;
+    assert!(done.contains("Schedule &amp; review"));
+    assert!(!done.contains("Fixture ticket"));
+    let current = read(ticket_path).await;
+    assert!(current.contains("Done · Revision 2"));
+    assert!(current.contains("Schedule verified."));
+    let unrelated = client
+        .get(format!("{base}/wiki/office/ticket?ticket_id=.."))
+        .basic_auth("wiki", Some(secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unrelated.status(), StatusCode::NOT_FOUND);
+    server.kill().await.unwrap();
+}
+
+#[tokio::test]
 async fn html_wiki_keeps_search_filters_when_a_write_invalidates_pagination() {
     let root = tempfile::tempdir().unwrap();
     let demo = root.path().join("demo");
@@ -594,7 +903,7 @@ async fn html_wiki_keeps_search_filters_when_a_write_invalidates_pagination() {
 
     let response = client
         .get(&project_url)
-        .query(&[("q", "PaginationMarker"), ("scope", "all")])
+        .query(&[("q", "PaginationMarker")])
         .basic_auth("wiki", Some(secret))
         .send()
         .await
@@ -620,7 +929,7 @@ async fn html_wiki_keeps_search_filters_when_a_write_invalidates_pagination() {
     let markup = response.text().await.unwrap();
     assert!(markup.contains("Showing the first page again"));
     assert!(markup.contains("value=\"PaginationMarker\""));
-    assert!(markup.contains("value=\"all\" checked"));
+    assert!(markup.contains("name=\"scope\" value=\"all\""));
     assert!(markup.contains("PaginationMarker step 13</a>"));
     server.kill().await.unwrap();
 }

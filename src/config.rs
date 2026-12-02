@@ -14,11 +14,14 @@ use crate::{
     rules::{Rule, RuleDefinition, RuleScope},
 };
 
+pub(crate) const MAX_PROJECTS: usize = 256;
+pub(crate) const MAX_RELATED_PROJECTS: usize = 12;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Global {
     config_version: u32,
-    projects_dir: PathBuf,
+    projects_dir: Option<PathBuf>,
     storage_dir: PathBuf,
     shared_context: Option<String>,
     #[serde(default)]
@@ -65,6 +68,7 @@ pub struct Catalog {
     pub global_rules: Vec<Rule>,
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub id: String,
     pub description: String,
@@ -74,6 +78,7 @@ pub struct Project {
     pub business_rules: Vec<Rule>,
 }
 
+#[derive(Clone)]
 pub struct Source {
     pub id: String,
     pub root: PathBuf,
@@ -91,13 +96,7 @@ impl Catalog {
         if global.config_version != 1 {
             return Err(config_error("config_version must be 1."));
         }
-        let projects_dir = relative_to(&file, &global.projects_dir, false)?;
         let storage = relative_to(&file, &global.storage_dir, false)?;
-        if projects_dir.starts_with(&storage) || storage.starts_with(&projects_dir) {
-            return Err(config_error(
-                "The catalog and storage directories must be separate.",
-            ));
-        }
         for name in ["Cargo.toml", ".git"] {
             if storage.ancestors().any(|parent| parent.join(name).exists()) {
                 return Err(config_error("Keep storage outside code repositories."));
@@ -105,30 +104,33 @@ impl Catalog {
         }
 
         let mut projects = BTreeMap::new();
-        for entry in
-            fs::read_dir(projects_dir).map_err(|_| config_error("Cannot read projects_dir."))?
-        {
-            let entry = entry?;
-            if entry.path().extension().is_none_or(|ext| ext != "toml")
-                || !entry.file_type()?.is_file()
-            {
-                continue;
-            }
-            let project = Project::load(&entry.path(), &storage)?;
-            if projects.contains_key(&project.id) {
-                return Err(config_error("Duplicate project ID."));
-            }
-            if projects.len() == 256 {
+        if let Some(projects_dir) = global.projects_dir {
+            let projects_dir = relative_to(&file, &projects_dir, false)?;
+            if projects_dir.starts_with(&storage) || storage.starts_with(&projects_dir) {
                 return Err(config_error(
-                    "The catalog may contain at most 256 projects.",
+                    "The catalog and storage directories must be separate.",
                 ));
             }
-            projects.insert(project.id.clone(), project);
-        }
-        if projects.is_empty() {
-            return Err(config_error(
-                "projects_dir must contain at least one project TOML.",
-            ));
+            let entries = fs::read_dir(projects_dir)
+                .map_err(|_| config_error("Cannot read projects_dir."))?;
+            for entry in entries {
+                let entry = entry?;
+                if entry.path().extension().is_none_or(|ext| ext != "toml")
+                    || !entry.file_type()?.is_file()
+                {
+                    continue;
+                }
+                let project = Project::load(&entry.path(), &storage)?;
+                if projects.contains_key(&project.id) {
+                    return Err(config_error("Duplicate project ID."));
+                }
+                if projects.len() == MAX_PROJECTS {
+                    return Err(config_error(format!(
+                        "The catalog may contain at most {MAX_PROJECTS} projects."
+                    )));
+                }
+                projects.insert(project.id.clone(), project);
+            }
         }
         if let Some(id) = &global.shared_context {
             valid_id(id)?;
@@ -207,14 +209,25 @@ impl Catalog {
 }
 
 impl Project {
+    pub(crate) fn managed(id: String, description: String) -> Result<Self> {
+        Ok(Self {
+            id,
+            description,
+            related_projects: Vec::new(),
+            sources: BTreeMap::new(),
+            fingerprint: sources_fingerprint(&[])?,
+            business_rules: Vec::new(),
+        })
+    }
+
     fn load(file: &Path, storage: &Path) -> Result<Self> {
         let mut project: ProjectFile = read_toml(file)?;
         valid_id(&project.id)?;
         check_text(&project.description, 384, "project description")?;
-        if project.related_projects.len() > 12 {
-            return Err(config_error(
-                "A project can have at most 12 related projects.",
-            ));
+        if project.related_projects.len() > MAX_RELATED_PROJECTS {
+            return Err(config_error(format!(
+                "A project can have at most {MAX_RELATED_PROJECTS} related projects."
+            )));
         }
         project.related_projects.sort_unstable();
         for id in &project.related_projects {
@@ -267,22 +280,25 @@ impl Project {
                 return Err(config_error("Duplicate source ID in project."));
             }
         }
-        // Bump the marker when build-time filtering or index content changes.
-        let mut definition = b"context-index-v2\0".to_vec();
-        definition.extend(
-            serde_json::to_vec(&project.sources)
-                .map_err(|_| config_error("Cannot encode source paths."))?,
-        );
         let business_rules = Rule::load(project.business_rules, Some(&project.id))?;
         Ok(Self {
             id: project.id,
             description: project.description,
             related_projects: project.related_projects,
             sources,
-            fingerprint: digest(&definition),
+            fingerprint: sources_fingerprint(&project.sources)?,
             business_rules,
         })
     }
+}
+
+fn sources_fingerprint(sources: &[SourceFile]) -> Result<String> {
+    // Bump the marker when build-time filtering or index content changes.
+    let mut definition = b"context-index-v2\0".to_vec();
+    definition.extend(
+        serde_json::to_vec(sources).map_err(|_| config_error("Cannot encode source paths."))?,
+    );
+    Ok(digest(&definition))
 }
 
 fn relative_to(file: &Path, value: &Path, allow_unavailable: bool) -> Result<PathBuf> {

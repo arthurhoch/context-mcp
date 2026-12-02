@@ -394,6 +394,99 @@ fn cursor(event: &str, prompt: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_shared_token_coordinates_separate_workspaces_in_a_managed_project() {
+    let root = tempfile::tempdir().unwrap();
+    let demo = root.path().join("demo");
+    assert!(
+        Command::new(BIN)
+            .arg("demo")
+            .arg(&demo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = demo.join("catalog.toml");
+    let shared = cli(&config, &["token", "create", "shared"]);
+    let token = shared["token"].as_str().unwrap();
+    let (mut server, endpoint) = serve(&config).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let record = |arguments| {
+        let request = client
+            .post(&endpoint)
+            .bearer_auth(token)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-11-25")
+            .json(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                    "name":"record_context", "arguments":arguments
+                }}),
+            );
+        async move {
+            let response: Value = request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            response["result"]["structuredContent"].clone()
+        }
+    };
+    let created = record(json!({
+        "action":"create_project","project_id":"workspace-fixture",
+        "description":"Synthetic shared workspace"
+    }))
+    .await;
+    assert_eq!(created["created"], true);
+    let mut rule = json!({
+        "action":"save_rule","rule_id":"verify-fixture","project_id":"workspace-fixture",
+        "scope":"project","text":"Verify the setup before running the fixture."
+    });
+    assert_eq!(record(rule.clone()).await["revision"], 1);
+
+    let desktop = workspace(root.path(), "desktop", "workspace-fixture");
+    let laptop = workspace(root.path(), "laptop", "workspace-fixture");
+    let claimed = hook(
+        &desktop,
+        "codex",
+        &endpoint,
+        token,
+        codex("UserPromptSubmit", "[task:WORK-7] Investigate the report"),
+    )
+    .await;
+    let context = claimed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("workspace-fixture"));
+    assert!(context.contains("validacao-da-entrada"));
+    assert!(context.contains("correlacao-de-execucoes | v2"));
+    assert!(context.contains("verify-fixture | v1"));
+    assert!(!context.contains("caminho-de-configuracao"));
+
+    rule["expected_revision"] = json!(1);
+    rule["text"] = json!("Review fixtures before closing the ticket.");
+    assert_eq!(record(rule.clone()).await["revision"], 2);
+    assert_eq!(record(rule.clone()).await["revision"], 2);
+    rule["text"] = json!("Stale rule text from another session.");
+    assert_eq!(record(rule).await["error"]["code"], "RULE_CHANGED");
+
+    let prompt = cursor("beforeSubmitPrompt", "[task:WORK-7] Review the report");
+    let blocked = hook(&laptop, "cursor", &endpoint, token, prompt.clone()).await;
+    assert_eq!(blocked["continue"], false);
+    hook(&desktop, "codex", &endpoint, token, codex("Stop", "")).await;
+    let accepted = hook(&laptop, "cursor", &endpoint, token, prompt).await;
+    assert_eq!(accepted["continue"], true);
+    let cursor_rules =
+        fs::read_to_string(laptop.join(".cursor/rules/context-mcp.generated.mdc")).unwrap();
+    assert!(cursor_rules.contains("verify-fixture | v2"));
+    assert!(cursor_rules.contains("Review fixtures before closing the ticket."));
+    assert!(cursor_rules.contains("action=list_tickets"));
+    server.kill().await.unwrap();
+}
+
+#[tokio::test]
 async fn hooks_load_scoped_rules_and_coordinate_through_authenticated_http() {
     let root = tempfile::tempdir().unwrap();
     let demo = root.path().join("demo");

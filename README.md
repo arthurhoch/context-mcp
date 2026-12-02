@@ -16,12 +16,15 @@
 Context MCP is a self-hosted wiki for AI agents. Save pages with
 decisions, procedures, and notes for the next chat. Search across projects,
 open the current page by a stable reference, and read earlier revisions
-when you need the history.
+when you need the history. Publish business rules and track tickets for
+each project through the same MCP tools.
 
-Each project can have its own pages, search a shared space, and include
-related projects. You can also index local files or capture investigation
-evidence and export it to Markdown. Page text and revisions live in SQLite
-on the machine running the server.
+Set a shared space and each project's direct links through MCP. Default
+searches include their pages automatically. You can also index local files
+or capture investigation evidence and export it to Markdown. SQLite stores
+these records and the page revision history on the machine running the server.
+Portuguese queries can find English wiki pages and English queries can find
+Portuguese pages through a [local search vocabulary](docs/mcp.md#search_context).
 
 ## Install with an agent
 
@@ -30,44 +33,44 @@ Paste this into a coding agent with terminal access.
 ```text
 Install Context MCP for my MCP client. Ask which client I use if you can't tell.
 Detect my OS and CPU. Choose the matching archive from the latest release
-that supports the wiki and verify it against SHA256SUMS from that release.
+that supports SQLite projects, search configuration, rules, and tickets.
+Verify it against SHA256SUMS.
 Find releases at https://github.com/arthurhoch/context-mcp/releases/latest.
-If the latest release predates the wiki, use a successful CI build from main.
+If the release lacks these MCP actions, use a successful CI build from main.
 Find the package instructions at
 https://github.com/arthurhoch/context-mcp/blob/main/docs/releases.md#use-a-package-from-main.
 Extract the archive to a permanent location.
 
-Keep my existing client entries and catalogs. For a fresh install, run
-context-mcp demo <new-directory>. Use the catalog and project_id returned by
-the command. Run context-mcp --config <catalog.toml> validate and index the
-demo project with context-mcp --config <catalog.toml> index <project_id>.
-Register context-mcp --config <catalog.toml> serve over stdio with absolute
-paths to the executable and catalog.
+Keep my existing client entries and catalogs. For a fresh wiki, create a
+catalog.toml with config_version = 1 and storage_dir = "storage" in a
+permanent directory. Register context-mcp --config <catalog.toml> serve
+over stdio with absolute paths to the executable and catalog.
 
-After reconnecting the client, run list_projects. For a demo installation,
-search for the error in the generated investigation report and open the
-evidence for the verified fix. If the client needs a restart, give me the
-check to run.
+After connecting the client, call list_projects. For this repository, reuse
+its configured project_id or look for the repository name in the results.
+If its wiki needs a project, register it with record_context and
+action=create_project. If the client needs a restart, give me the check to run.
 ```
 
 ## Add a project with an agent
 
 ```text
-Add one project to my Context MCP catalog. Ask which catalog to use, what
-stable project ID and description to give it, and which directories to index.
-If the catalog is on a VPS, use source paths on that server. For a notebook
-without file sources, use a build that includes examples/notebook.
+Add one project to the connected Context MCP server. Call list_projects
+and reuse the project if it already exists. If the ID or description is
+unclear, ask me. Use record_context with action=create_project, project_id
+and description. Confirm that list_projects includes the ID.
 
-Use the matching example in examples/ as a template and keep all existing
-projects and settings. Add the project TOML under projects_dir. Run
-context-mcp --config <catalog.toml> validate. If the project has file sources,
-run context-mcp --config <catalog.toml> index <project_id>. If I use project
-hooks, set project_id in the workspace's .context-mcp.toml. Reload the MCP
-server and confirm that list_projects includes the new ID.
+If I want the editor hooks to select the project automatically, set the
+same project_id in this repository's .context-mcp.toml. Call search_context
+with action=list_rules before project work. Save decisions, procedures,
+and handoff notes as wiki pages for that project. Use save_ticket to track
+work and save_rule when I ask to publish an official rule. If I ask to index
+server files, follow the operator's source configuration guide.
 ```
 
-The [catalog guide](docs/operacao.md#catalog) covers source filters, shared
-context and related projects.
+To include other projects automatically, ask the agent to set up the shared
+space and direct links with `configure_project_search`.
+[Search configuration](docs/mcp.md#shared-context-and-related-projects) · [Source filters](docs/operacao.md#catalog)
 
 ## Download and run
 
@@ -91,15 +94,19 @@ For the notebook and browser wiki, use a [build from this checkout](#build-from-
 or [download a CI package from `main`](docs/releases.md#use-a-package-from-main).
 Release archives come with instructions for their version.
 
-Copy [examples/notebook](examples/notebook) to a permanent directory and
-point your MCP client at its `catalog.toml`. The catalog has a `notes`
-space with no file sources to configure or index. Use the absolute path
-to the catalog when [connecting your client](#connect-your-mcp-client).
+Save this `catalog.toml` in a permanent directory and use its absolute path
+when [connecting your client](#connect-your-mcp-client).
 
-Once connected, ask the agent to save a page titled “Local development” in
-`notes` and list recent pages. To update it later, use its stable page
-reference to open the current revision first. The
-[MCP contract](docs/mcp.md) includes the tool calls for this workflow.
+```toml
+config_version = 1
+storage_dir = "storage"
+```
+
+Ask the agent to create a project named `notes` and save a page titled
+“Local development.” Ask the agent to record a ticket or publish a rule
+when you need one. The browser wiki shows these records from SQLite.
+To search common pages from every project, ask the agent to create a project
+named `general` and set it as shared context. [MCP calls](docs/mcp.md)
 
 ### Try the demo
 
@@ -162,13 +169,14 @@ Merge this entry into `~/.cursor/mcp.json` for all workspaces or
 ## Self-host and enable personal memory
 
 Run `serve-http` on loopback behind your HTTPS reverse proxy. Publish
-`/mcp`, `/agent-context`, and `/personal-memory` through the proxy and give
-each computer its own token. Add `--wiki` to browse and search the same pages
-at `/wiki/` in a browser. The site serves read-only HTML without JavaScript.
+`/mcp`, `/agent-context`, and `/personal-memory` through the proxy. Use one
+token on all your computers or issue separate revocable tokens. Add
+`--wiki` to search pages and view rules and tickets from `/wiki/`.
+The site serves read-only HTML without JavaScript.
 Use `wiki` as the Basic Auth username and the device token as the password.
 See the [VPS and client setup guide](docs/proxy.md) for the proxy routes.
 
-Create a profile on the server and issue device tokens linked to it.
+Create a profile on the server and issue your shared token with `--profile`.
 Personal entries stay in a separate SQLite database. A preference or rule
 can apply everywhere, or be scoped to a language or project. A new profile
 includes editable readability, architecture, and verification defaults.
@@ -176,20 +184,19 @@ Use the [personal memory guide](docs/memoria-pessoal.md) to install the
 user-level hooks for Codex and Cursor.
 
 Codex loads personal memory on prompt submission. Cursor loads it
-asynchronously when a chat opens. With the [project hooks](docs/agentes.md)
-enabled, both clients receive instructions to look up project pages before
-work and save reusable notes with the MCP tools. The personal memory CLI can
-read or update the profile from either client when the device token is
-available.
+asynchronously when a chat opens. The [project hooks](docs/agentes.md)
+load the rules in effect for the project and guide agents to look up pages
+and tickets. For Copilot, add the example instructions to `AGENTS.md` so it
+fetches project rules with MCP. [Copilot project setup](docs/copilot.md#use-project-rules-and-tickets)
 
 ## MCP tools
 
 | Tool | Purpose |
 | --- | --- |
-| `list_projects` | Discover project IDs and their available sources. |
-| `search_context` | Find wiki pages and saved findings. Search indexed files when configured. |
+| `list_projects` | Discover project IDs, search links, and available sources. |
+| `search_context` | Find wiki pages and saved findings, list rules and tickets, and search indexed files when configured. |
 | `open_reference` | Open the current page, a historical revision, or an evidence excerpt. |
-| `record_context` | Create or revise a page. Save structured investigations with evidence when needed. |
+| `record_context` | Create projects, configure shared search, save rules and tickets, and record pages and investigations. |
 
 Pass the exact `project_id` for project operations. See the
 [MCP contract](docs/mcp.md) for arguments, search scope, and pagination.

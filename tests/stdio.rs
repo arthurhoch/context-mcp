@@ -218,8 +218,22 @@ fn record(key: &str, summary: &str) -> Value {
     json!({"project_id":"primary","idempotency_key":key,"kind":"observation","summary":summary})
 }
 
+fn ticket(project_id: &str, ticket_id: &str, title: &str) -> Value {
+    json!({
+        "action":"save_ticket", "project_id":project_id, "ticket_id":ticket_id,
+        "title":title, "body":"Verify the fixture before closing.", "status":"open"
+    })
+}
+
 fn items(value: &Value) -> &[Value] {
     value["items"].as_array().unwrap()
+}
+
+fn project_ids(page: &Value) -> HashSet<&str> {
+    items(page)
+        .iter()
+        .map(|item| item["project_id"].as_str().unwrap())
+        .collect()
 }
 
 #[tokio::test]
@@ -257,13 +271,16 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["outputSchema"]["type"], "object");
-        if name != "list_projects" {
+        if name == "open_reference" {
             assert!(
                 tool["inputSchema"]["required"]
                     .as_array()
                     .unwrap()
                     .contains(&json!("project_id"))
             );
+        }
+        if matches!(name, "search_context" | "record_context") {
+            assert_eq!(tool["inputSchema"]["anyOf"].as_array().unwrap().len(), 2);
         }
     }
     let projects = client.ok("list_projects", json!({})).await;
@@ -337,6 +354,179 @@ async fn demo_resolves_an_error_to_cause_and_verification_in_two_calls() {
         evidence[2]
     );
     client.close().await;
+}
+
+#[tokio::test]
+async fn mcp_projects_share_the_catalog_across_running_clients() {
+    let root = tempdir().unwrap();
+    let config = root.path().join("catalog.toml");
+    fs::write(&config, "config_version=1\nstorage_dir='data'\n").unwrap();
+
+    let mut writer = Client::start(&config).await;
+    let mut reader = Client::start(&config).await;
+    assert!(items(&reader.ok("list_projects", json!({})).await).is_empty());
+
+    let create = json!({
+        "action":"create_project","project_id":"display-demo",
+        "description":"Synthetic display runbooks"
+    });
+    let created = writer.ok("record_context", create.clone()).await;
+    assert_eq!(
+        created,
+        json!({"project_id":"display-demo","description":"Synthetic display runbooks","created":true})
+    );
+    let replay = reader.ok("record_context", create).await;
+    assert_eq!(replay["created"], false);
+    reader
+        .error(
+            "record_context",
+            json!({
+                "action":"create_project","project_id":"display-demo",
+                "description":"Different project"
+            }),
+            "PROJECT_EXISTS",
+        )
+        .await;
+
+    let listed = reader.ok("list_projects", json!({})).await;
+    assert_eq!(items(&listed).len(), 1);
+    assert_eq!(listed["items"][0]["project_id"], "display-demo");
+    assert_eq!(listed["items"][0]["sources"], json!([]));
+    let saved = reader
+        .ok(
+            "record_context",
+            json!({
+                "project_id":"display-demo","idempotency_key":"display-checks",
+                "summary":"Display deployment checklist","body":"Verify the playback loop."
+            }),
+        )
+        .await;
+    let found = writer
+        .ok(
+            "search_context",
+            json!({"project_id":"display-demo","query":"checklist","kind":"note"}),
+        )
+        .await;
+    assert_eq!(
+        found["items"][0]["page_reference_id"],
+        saved["page_reference_id"]
+    );
+    let opened = writer
+        .ok(
+            "open_reference",
+            read("display-demo", &saved["page_reference_id"]),
+        )
+        .await;
+    assert_eq!(opened["items"][1]["text"], "Verify the playback loop.");
+
+    writer
+        .ok(
+            "record_context",
+            json!({"action":"create_project","project_id":"tasks-demo","description":"Synthetic tasks"}),
+        )
+        .await;
+    let page = reader.ok("list_projects", json!({"limit":1})).await;
+    assert_eq!(page["items"][0]["project_id"], "display-demo");
+    assert!(page["next_cursor"].is_string());
+    writer
+        .ok(
+            "record_context",
+            json!({"action":"create_project","project_id":"another-demo","description":"Synthetic notes"}),
+        )
+        .await;
+    reader
+        .error(
+            "list_projects",
+            json!({"limit":1,"cursor":page["next_cursor"]}),
+            "INVALID_CURSOR",
+        )
+        .await;
+
+    assert!(!root.path().join("projects").exists());
+    writer.close().await;
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn managed_tickets_share_revisions_and_paginate_within_a_project() {
+    let root = tempdir().unwrap();
+    let config = root.path().join("catalog.toml");
+    fs::write(&config, "config_version=1\nstorage_dir='data'\n").unwrap();
+    let mut writer = Client::start(&config).await;
+    let mut reader = Client::start(&config).await;
+    for project_id in ["pipeline", "worker"] {
+        writer
+            .ok(
+                "record_context",
+                json!({"action":"create_project","project_id":project_id,"description":"Synthetic fixtures"}),
+            )
+            .await;
+    }
+
+    let request = ticket("pipeline", "WORK-1.2", "Check the synthetic import");
+    let created = writer.ok("record_context", request.clone()).await;
+    assert_eq!(created["ticket_id"], "work-1.2");
+    assert_eq!(created["revision"], 1);
+    assert_eq!(created["status"], "open");
+    assert_eq!(reader.ok("record_context", request.clone()).await, created);
+    reader
+        .ok(
+            "record_context",
+            ticket("worker", "work-1.2", "Different project"),
+        )
+        .await;
+
+    let exact = json!({"action":"list_tickets","project_id":"pipeline","ticket_id":"WORK-1.2"});
+    let found = reader.ok("search_context", exact.clone()).await;
+    assert_eq!(items(&found), &[created]);
+    let mut edit = request.clone();
+    edit["status"] = json!("in_progress");
+    edit["expected_revision"] = json!(1);
+    let changed = reader.ok("record_context", edit.clone()).await;
+    assert_eq!(changed["revision"], 2);
+    assert_eq!(writer.ok("record_context", edit).await, changed);
+    let mut stale = request;
+    stale["status"] = json!("blocked");
+    stale["expected_revision"] = json!(1);
+    writer
+        .error("record_context", stale, "TICKET_CHANGED")
+        .await;
+    assert_eq!(items(&writer.ok("search_context", exact).await), &[changed]);
+
+    writer
+        .ok(
+            "record_context",
+            ticket("pipeline", "WORK-2", "Check the next fixture"),
+        )
+        .await;
+    let mut page_request = json!({"action":"list_tickets","project_id":"pipeline","limit":1});
+    let first = reader.ok("search_context", page_request.clone()).await;
+    assert_eq!(first["items"][0]["ticket_id"], "work-2");
+    page_request["cursor"] = first["next_cursor"].clone();
+    assert!(page_request["cursor"].is_string());
+    let second = reader.ok("search_context", page_request.clone()).await;
+    assert_eq!(second["items"][0]["ticket_id"], "work-1.2");
+    assert!(second["next_cursor"].is_null());
+
+    let open = reader
+        .ok(
+            "search_context",
+            json!({"action":"list_tickets","project_id":"pipeline","status":"open"}),
+        )
+        .await;
+    assert_eq!(items(&open).len(), 1);
+    assert_eq!(open["items"][0]["ticket_id"], "work-2");
+    writer
+        .ok(
+            "record_context",
+            ticket("pipeline", "WORK-3", "Check cursor invalidation"),
+        )
+        .await;
+    reader
+        .error("search_context", page_request, "INVALID_CURSOR")
+        .await;
+    writer.close().await;
+    reader.close().await;
 }
 
 #[tokio::test]
@@ -634,6 +824,196 @@ async fn wiki_search_previews_match_text_without_including_file_hits() {
 }
 
 #[tokio::test]
+async fn bilingual_queries_find_wiki_pages_within_the_requested_scope() {
+    let fixture = Fixture::new();
+    fixture.add_project("primary", "related_projects=['other']");
+    let mut client = Client::start(&fixture.config).await;
+    for (project, key, title, body) in [
+        (
+            "primary",
+            "review-pt",
+            "Revisão de código",
+            "Revisões de código são registradas antes da aprovação.",
+        ),
+        (
+            "primary",
+            "review-en",
+            "Code review",
+            "Check the changes before approval. Reference RELEASE-927.",
+        ),
+        (
+            "other",
+            "review-both",
+            "Code review workflow",
+            "Fluxo de revisão de código. Release checklist.",
+        ),
+        (
+            "primary",
+            "connection-en",
+            "Network recovery",
+            "Recover from a connection error by checking that the endpoint is reachable.",
+        ),
+        (
+            "primary",
+            "retention-en",
+            "Archive lifecycle",
+            "Configure retention policies to expire archived records.",
+        ),
+    ] {
+        client
+            .ok(
+                "record_context",
+                json!({"project_id":project,"idempotency_key":key,"summary":title,"body":body}),
+            )
+            .await;
+    }
+
+    for query in ["revisão de código", "revisao de codigo"] {
+        let all = client
+            .ok(
+                "search_context",
+                json!({"project_id":"primary","kind":"note","query":query}),
+            )
+            .await;
+        let titles: Vec<_> = items(&all)
+            .iter()
+            .map(|hit| hit["summary"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles.len(), 3, "{titles:?}");
+        assert!(titles.contains(&"Code review workflow"));
+        let original = titles
+            .iter()
+            .position(|title| *title == "Revisão de código")
+            .unwrap();
+        let translated = titles
+            .iter()
+            .position(|title| *title == "Code review")
+            .unwrap();
+        assert!(original < translated, "{titles:?}");
+    }
+
+    let only_primary = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","kind":"note","query":"revisao de codigo","scope":"project"}),
+        )
+        .await;
+    assert_eq!(items(&only_primary).len(), 2);
+    assert_eq!(project_ids(&only_primary), HashSet::from(["primary"]));
+
+    let plural = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","kind":"note","query":"políticas de retenção"}),
+        )
+        .await;
+    let hit = &items(&plural)[0];
+    assert_eq!(hit["summary"], "Archive lifecycle");
+    assert!(
+        hit["preview"]
+            .as_str()
+            .unwrap()
+            .contains("retention policies")
+    );
+
+    for (query, expected) in [
+        ("erro de conexão", "Network recovery"),
+        ("RELEASE-927", "Code review"),
+    ] {
+        let page = client
+            .ok(
+                "search_context",
+                json!({"project_id":"primary","kind":"note","query":query}),
+            )
+            .await;
+        assert_eq!(
+            items(&page).first().and_then(|hit| hit["summary"].as_str()),
+            Some(expected),
+            "{query}"
+        );
+    }
+
+    let english = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","kind":"note","query":"code review"}),
+        )
+        .await;
+    let titles: Vec<_> = items(&english)
+        .iter()
+        .map(|hit| hit["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(titles.contains(&"Code review workflow"));
+    let original = titles
+        .iter()
+        .position(|title| *title == "Code review")
+        .unwrap();
+    let translated = titles
+        .iter()
+        .position(|title| *title == "Revisão de código")
+        .unwrap();
+    assert!(original < translated, "{titles:?}");
+    let english_only_primary = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","kind":"note","query":"code review","scope":"project"}),
+        )
+        .await;
+    assert_eq!(items(&english_only_primary).len(), 2);
+    assert_eq!(
+        project_ids(&english_only_primary),
+        HashSet::from(["primary"])
+    );
+
+    client
+        .ok(
+            "record_context",
+            json!({
+                "project_id":"primary", "idempotency_key":"retention-pt", "summary":"Descarte de arquivos",
+                "body":"Políticas de retenção definem os prazos do arquivo. A retenção de dados termina após o prazo."
+            }),
+        )
+        .await;
+    for (query, title, expected_preview) in [
+        ("code reviews", "Revisão de código", "Revisões de código"),
+        (
+            "retention policies",
+            "Descarte de arquivos",
+            "Políticas de retenção",
+        ),
+        (
+            "data retention",
+            "Descarte de arquivos",
+            "retenção de dados",
+        ),
+        (
+            "retention policies arquivo",
+            "Descarte de arquivos",
+            "Políticas de retenção",
+        ),
+    ] {
+        let page = client
+            .ok(
+                "search_context",
+                json!({"project_id":"primary","kind":"note","query":query}),
+            )
+            .await;
+        let matches: Vec<_> = items(&page)
+            .iter()
+            .filter(|hit| hit["summary"] == title)
+            .collect();
+        assert_eq!(matches.len(), 1, "{query}: {page}");
+        let hit = matches[0];
+        assert!(
+            hit["preview"].as_str().unwrap().contains(expected_preview),
+            "{hit}"
+        );
+    }
+    client.close().await;
+}
+
+#[tokio::test]
 async fn search_uses_shared_and_direct_projects_with_references_to_the_right_owner() {
     let fixture = Fixture::new();
     fs::write(&fixture.config, "config_version=1\nprojects_dir='catalog/projects'\nstorage_dir='data'\nshared_context='geral'\n").unwrap();
@@ -706,11 +1086,7 @@ async fn search_uses_shared_and_direct_projects_with_references_to_the_right_own
     ] {
         query["scope"] = json!(scope);
         let response = client.ok("search_context", query.clone()).await;
-        let seen = items(&response)
-            .iter()
-            .map(|item| item["project_id"].as_str().unwrap())
-            .collect::<HashSet<_>>();
-        assert_eq!(seen, expected);
+        assert_eq!(project_ids(&response), expected);
     }
 
     let via_unlinked = client
@@ -761,7 +1137,204 @@ async fn search_uses_shared_and_direct_projects_with_references_to_the_right_own
         shared_decision["reference_id"]
     );
     assert_eq!(found["items"][0]["project_id"], "geral");
+    client
+        .ok(
+            "record_context",
+            json!({
+                "action":"configure_project_search","project_id":"primary",
+                "related_projects":[],"clear_shared_context":true
+            }),
+        )
+        .await;
+    let overridden = client
+        .ok(
+            "search_context",
+            json!({"project_id":"primary","query":"TraceAnchor"}),
+        )
+        .await;
+    assert_eq!(project_ids(&overridden), HashSet::from(["primary"]));
+    client
+        .error(
+            "search_context",
+            json!({"project_id":"unlinked","scope":"shared"}),
+            "SHARED_CONTEXT_NOT_CONFIGURED",
+        )
+        .await;
     client.close().await;
+}
+
+#[tokio::test]
+async fn managed_search_scope_updates_both_running_clients_without_project_toml() {
+    let root = tempdir().unwrap();
+    let config = root.path().join("catalog.toml");
+    fs::write(&config, "config_version=1\nstorage_dir='data'\n").unwrap();
+    let mut writer = Client::start(&config).await;
+    let mut reader = Client::start(&config).await;
+    for id in ["catalog", "frontend", "integration", "fixtures"] {
+        writer
+            .ok(
+                "record_context",
+                json!({"action":"create_project","project_id":id,"description":"Search fixture"}),
+            )
+            .await;
+        writer
+            .ok(
+                "record_context",
+                json!({
+                    "project_id":id,"idempotency_key":"link-search",
+                    "summary":"CrossCatalogFixture note","body":format!("Fixture source: {id}")
+                }),
+            )
+            .await;
+    }
+
+    let query = json!({"project_id":"frontend","query":"CrossCatalogFixture","kind":"note"});
+    let initial = reader.ok("search_context", query.clone()).await;
+    assert_eq!(project_ids(&initial), HashSet::from(["frontend"]));
+    writer
+        .ok(
+            "record_context",
+            json!({
+                "action":"configure_project_search","project_id":"integration",
+                "related_projects":["fixtures"]
+            }),
+        )
+        .await;
+    let configured = writer
+        .ok(
+            "record_context",
+            json!({
+                "action":"configure_project_search","project_id":"frontend",
+                "related_projects":["catalog","integration"],"shared_context":"catalog"
+            }),
+        )
+        .await;
+    assert_eq!(configured["project_id"], "frontend");
+    assert_eq!(configured["shared_context"], "catalog");
+    assert_eq!(
+        configured["related_projects"],
+        json!(["catalog", "integration"])
+    );
+
+    let from_frontend = reader.ok("search_context", query.clone()).await;
+    assert_eq!(
+        project_ids(&from_frontend),
+        HashSet::from(["frontend", "catalog", "integration"])
+    );
+    assert_eq!(items(&from_frontend).len(), 3);
+    let recent = reader
+        .ok(
+            "search_context",
+            json!({"project_id":"frontend","kind":"note"}),
+        )
+        .await;
+    assert_eq!(project_ids(&recent), project_ids(&from_frontend));
+    let shared_page = items(&from_frontend)
+        .iter()
+        .find(|hit| hit["project_id"] == "catalog")
+        .unwrap();
+    let opened = reader
+        .ok(
+            "open_reference",
+            read("catalog", &shared_page["page_reference_id"]),
+        )
+        .await;
+    assert_eq!(opened["items"][1]["text"], "Fixture source: catalog");
+    let mut reverse = query.clone();
+    reverse["project_id"] = json!("integration");
+    let from_integration = reader.ok("search_context", reverse).await;
+    assert_eq!(
+        project_ids(&from_integration),
+        HashSet::from(["integration", "catalog", "fixtures"])
+    );
+    let mut shared_query = query.clone();
+    shared_query["scope"] = json!("shared");
+    assert_eq!(
+        project_ids(&reader.ok("search_context", shared_query.clone()).await),
+        HashSet::from(["catalog"])
+    );
+    let mut related_query = query.clone();
+    related_query["scope"] = json!("related");
+    assert_eq!(
+        project_ids(&reader.ok("search_context", related_query).await),
+        HashSet::from(["catalog", "integration"])
+    );
+
+    let catalog = reader.ok("list_projects", json!({})).await;
+    let shared = items(&catalog)
+        .iter()
+        .find(|item| item["project_id"] == "catalog")
+        .unwrap();
+    let frontend = items(&catalog)
+        .iter()
+        .find(|item| item["project_id"] == "frontend")
+        .unwrap();
+    assert_eq!(shared["is_shared"], true);
+    assert_eq!(frontend["related_projects"], configured["related_projects"]);
+
+    for (mut invalid, code) in [
+        (
+            json!({"related_projects":["missing"],"clear_shared_context":true}),
+            "PROJECT_NOT_FOUND",
+        ),
+        (
+            json!({"related_projects":[],"shared_context":"missing"}),
+            "PROJECT_NOT_FOUND",
+        ),
+        (json!({"related_projects":["frontend"]}), "INVALID_ARGUMENT"),
+        (json!({}), "INVALID_ARGUMENT"),
+    ] {
+        invalid["action"] = json!("configure_project_search");
+        invalid["project_id"] = json!("frontend");
+        writer.error("record_context", invalid, code).await;
+    }
+    assert_eq!(
+        reader.ok("search_context", query.clone()).await,
+        from_frontend
+    );
+
+    let mut paginated = query.clone();
+    paginated["limit"] = json!(1);
+    let page = reader.ok("search_context", paginated.clone()).await;
+    assert!(page["next_cursor"].is_string());
+    let cleared_links = writer
+        .ok(
+            "record_context",
+            json!({"action":"configure_project_search","project_id":"frontend","related_projects":[]}),
+        )
+        .await;
+    assert_eq!(cleared_links["shared_context"], "catalog");
+    assert_eq!(cleared_links["related_projects"], json!([]));
+    paginated["cursor"] = page["next_cursor"].clone();
+    reader
+        .error("search_context", paginated, "INVALID_CURSOR")
+        .await;
+    assert_eq!(
+        project_ids(&reader.ok("search_context", query.clone()).await),
+        HashSet::from(["frontend", "catalog"])
+    );
+
+    let cleared_shared = writer
+        .ok(
+            "record_context",
+            json!({"action":"configure_project_search","project_id":"frontend","clear_shared_context":true}),
+        )
+        .await;
+    assert!(cleared_shared["shared_context"].is_null());
+    reader
+        .error(
+            "search_context",
+            shared_query,
+            "SHARED_CONTEXT_NOT_CONFIGURED",
+        )
+        .await;
+    assert_eq!(
+        project_ids(&reader.ok("search_context", query).await),
+        HashSet::from(["frontend"])
+    );
+
+    writer.close().await;
+    reader.close().await;
 }
 
 #[tokio::test]
@@ -1162,6 +1735,160 @@ async fn competing_processes_preserve_both_writes_and_deduplicate_retries() {
 }
 
 #[tokio::test]
+async fn legacy_backups_restore_and_upgrade_with_saved_pages() {
+    for version in [1, 2, 3] {
+        check_legacy_backup_and_upgrade(version).await;
+    }
+}
+
+async fn check_legacy_backup_and_upgrade(version: i64) {
+    let fixture = Fixture::new();
+    let mut client = Client::start(&fixture.config).await;
+    let project_id = if version == 1 {
+        "primary"
+    } else {
+        client
+            .ok(
+                "record_context",
+                json!({
+                    "action":"create_project","project_id":"managed-before-upgrade",
+                    "description":"Synthetic managed project from SQLite v2"
+                }),
+            )
+            .await;
+        "managed-before-upgrade"
+    };
+    let body = "Check the display connection before restarting.";
+    let saved = client
+        .ok(
+            "record_context",
+            json!({
+                "project_id":project_id,"idempotency_key":"legacy-page",
+                "summary":"Legacy display runbook","body":body
+            }),
+        )
+        .await;
+    let previous_ticket = if version == 3 {
+        Some(
+            client
+                .ok(
+                    "record_context",
+                    ticket(project_id, "LEGACY-1", "Ticket from before the upgrade"),
+                )
+                .await,
+        )
+    } else {
+        None
+    };
+    client.close().await;
+
+    let original_db = fixture.folder.path().join("data/context.sqlite3");
+    {
+        let conn = Connection::open(&original_db).unwrap();
+        conn.execute_batch(
+            "DROP TABLE project_search_settings; DROP TABLE shared_search_settings;",
+        )
+        .unwrap();
+        if version < 3 {
+            conn.execute_batch("DROP TABLE managed_rules; DROP TABLE tickets;")
+                .unwrap();
+        }
+        if version == 1 {
+            conn.execute_batch("DROP TABLE managed_projects;").unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+    }
+    let schema_version = |path: &Path| {
+        Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let validation = run(Command::new(binary())
+        .arg("--config")
+        .arg(&fixture.config)
+        .arg("validate"));
+    assert!(
+        validation["projects"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(project_id))
+    );
+    let investigation = saved["investigation_id"].as_str().unwrap();
+    let exported = successful_output(
+        Command::new(binary())
+            .arg("--config")
+            .arg(&fixture.config)
+            .args(["export", project_id, investigation]),
+    );
+    assert!(String::from_utf8(exported.stdout).unwrap().contains(body));
+    assert_eq!(schema_version(&original_db), version);
+
+    let backup = fixture.folder.path().join("legacy-backup");
+    let restored = fixture.folder.path().join("legacy-restored");
+    run(Command::new(binary())
+        .arg("--config")
+        .arg(&fixture.config)
+        .arg("backup")
+        .arg(&backup));
+    run(Command::new(binary())
+        .arg("restore")
+        .arg(&backup)
+        .arg(&restored));
+    let restored_db = restored.join("context.sqlite3");
+    assert_eq!(schema_version(&restored_db), version);
+    let restored_config = fixture.folder.path().join("legacy-restored.toml");
+    fs::write(
+        &restored_config,
+        "config_version=1\nprojects_dir='catalog/projects'\nstorage_dir='legacy-restored'\n",
+    )
+    .unwrap();
+
+    for (config, db) in [
+        (&fixture.config, &original_db),
+        (&restored_config, &restored_db),
+    ] {
+        let mut client = Client::start(config).await;
+        let opened = client
+            .ok(
+                "open_reference",
+                read(project_id, &saved["page_reference_id"]),
+            )
+            .await;
+        assert_eq!(opened["items"][1]["text"], body);
+        if let Some(previous_ticket) = &previous_ticket {
+            let tickets = client
+                .ok(
+                    "search_context",
+                    json!({"action":"list_tickets","project_id":project_id}),
+                )
+                .await;
+            assert_eq!(items(&tickets), std::slice::from_ref(previous_ticket));
+        }
+        let created = client
+            .ok(
+                "record_context",
+                ticket(project_id, "UPGRADE-1", "Check the migrated fixture"),
+            )
+            .await;
+        assert_eq!(created["revision"], 1);
+        let scope = client
+            .ok(
+                "record_context",
+                json!({
+                    "action":"configure_project_search","project_id":project_id,
+                    "related_projects":["other"],"shared_context":"other"
+                }),
+            )
+            .await;
+        assert_eq!(scope["related_projects"], json!(["other"]));
+        assert_eq!(scope["shared_context"], "other");
+        client.close().await;
+        assert_eq!(schema_version(db), 4);
+    }
+}
+
+#[tokio::test]
 async fn online_backup_includes_wal_and_restores_to_independent_storage() {
     let fixture = Fixture::new();
     let mut original = Client::start(&fixture.config).await;
@@ -1169,6 +1896,39 @@ async fn online_backup_includes_wal_and_restores_to_independent_storage() {
     pinned
         .execute_batch("BEGIN; SELECT count(*) FROM entries;")
         .unwrap();
+    original
+        .ok(
+            "record_context",
+            json!({
+                "action":"create_project","project_id":"wal-project",
+                "description":"Synthetic project registered during the WAL read"
+            }),
+        )
+        .await;
+    let wal_ticket = original
+        .ok(
+            "record_context",
+            ticket("wal-project", "BACKUP-1", "Check the saved fixture"),
+        )
+        .await;
+    let wal_rule = original
+        .ok(
+            "record_context",
+            json!({
+                "action":"save_rule","project_id":"wal-project","scope":"project",
+                "rule_id":"backup-validation","text":"Check the saved fixture before restoring production data."
+            }),
+        )
+        .await;
+    original
+        .ok(
+            "record_context",
+            json!({
+                "action":"configure_project_search","project_id":"wal-project",
+                "shared_context":"wal-project","related_projects":["primary"]
+            }),
+        )
+        .await;
     let request = json!({"project_id":"primary","idempotency_key":"wal-fixture","kind":"diagnosis",
         "summary":"WALFixture was captured after the reader started.",
         "evidence":[{"type":"pasted","purpose":"cause","origin":"synthetic stdout","text":"WALFixture diagnostic"}]
@@ -1208,13 +1968,39 @@ async fn online_backup_includes_wal_and_restores_to_independent_storage() {
     )
     .unwrap();
     let mut other = Client::start(&config).await;
+    let projects = other.ok("list_projects", json!({})).await;
+    let project = items(&projects)
+        .iter()
+        .find(|item| item["project_id"] == "wal-project")
+        .unwrap();
+    assert_eq!(
+        project["description"],
+        "Synthetic project registered during the WAL read"
+    );
+    assert_eq!(project["is_shared"], true);
+    assert_eq!(project["related_projects"], json!(["primary"]));
+    let tickets = other
+        .ok(
+            "search_context",
+            json!({"action":"list_tickets","project_id":"wal-project"}),
+        )
+        .await;
+    assert_eq!(items(&tickets), &[wal_ticket]);
+    let rules = other
+        .ok(
+            "search_context",
+            json!({"action":"list_rules","project_id":"wal-project"}),
+        )
+        .await;
+    assert_eq!(items(&rules), &[wal_rule]);
     let hits = other
         .ok(
             "search_context",
-            json!({"project_id":"primary","query":"WALFixture"}),
+            json!({"project_id":"wal-project","query":"WALFixture"}),
         )
         .await;
     assert_eq!(hits["items"][0]["reference_id"], saved["reference_id"]);
+    assert_eq!(hits["items"][0]["project_id"], "primary");
     let opened = other
         .ok("open_reference", read("primary", &saved["reference_id"]))
         .await;

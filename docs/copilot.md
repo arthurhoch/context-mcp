@@ -54,6 +54,26 @@ Edit the source JSON to reference that variable.
 }
 ```
 
-Replace the example HTTPS URL with your own. Copilot can use the four project
-tools through either transport. Automatic personal memory and coordination
-hooks are available for [Codex and Cursor](memoria-pessoal.md).
+Replace the example HTTPS URL with your own. Copilot can use the four MCP
+tools through either transport.
+
+## Use project rules and tickets
+
+Merge the [example instructions](../examples/agent-project/AGENTS.md) into
+`AGENTS.md` at the repository root and set its Context MCP project ID in
+`.context-mcp.toml`. The instructions tell Copilot to fetch effective rules
+through `search_context` before doing project work. For a project registered
+as `sample-app`, the tool arguments are shown below.
+[VS Code custom instructions](https://code.visualstudio.com/docs/agents/reference/custom-instructions-reference)
+
+```json
+{"action":"list_rules","project_id":"sample-app"}
+```
+
+For work on a ticket, use the same project ID and fetch the ticket through
+`list_tickets`. Update its progress with `save_ticket` and the current
+revision. [Ticket operations](mcp.md#tickets)
+
+The Copilot setup uses repository instructions and MCP tool calls.
+Use the [project hook setup](agentes.md#install-hooks-in-each-repository)
+and [personal memory guide](memoria-pessoal.md) for Codex or Cursor.

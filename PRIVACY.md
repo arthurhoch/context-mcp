@@ -2,12 +2,13 @@
 
 Context MCP runs on your computer or on infrastructure you operate. It has no
 telemetry or analytics. The catalog selects which local files the server may
-read and index. SQLite stores the index, wiki pages, revisions, and evidence
-excerpts on the host. Project backups and Markdown exports can contain this
-material.
+read and index. SQLite stores projects, search links, wiki pages, revisions,
+business rules, tickets, the index, and evidence excerpts on the host.
+Project backups and Markdown exports can contain saved material.
 
-When enabled, the HTML wiki displays project pages and their revisions to
-readers with a valid device token. The site serves its content from your host.
+When enabled, the HTML wiki displays project pages and their revisions,
+business rules, and tickets to readers with a valid device token. The host
+serves the wiki and handles Portuguese–English searches locally.
 
 Personal profiles live in a separate SQLite database. The server associates
 each device token with at most one profile and stores a SHA-256 hash of each

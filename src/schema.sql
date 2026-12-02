@@ -1,3 +1,4 @@
+-- Base schema. Storage initialization applies additive migrations here and to older databases.
 CREATE TABLE investigations (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL

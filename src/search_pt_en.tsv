@@ -1,0 +1,584 @@
+abertura de chamado	ticket creation|create ticket
+acao	action
+acao corretiva	corrective action
+acessibilidade	accessibility
+acesso	access
+acesso negado	access denied|permission denied
+acidente	accident
+acompanhamento	follow up|tracking
+acordo	agreement
+agrupamento	grouping
+ajuda	help|support
+alerta	alert|warning
+alertas	alerts|warnings
+alocacao	allocation
+alteracao	change|modification
+alteracoes	changes|modifications
+ambiente	environment
+ambiente de desenvolvimento	development environment
+ambiente de producao	production environment
+ambiente de teste	test environment
+ameaca	threat
+analise	analysis
+analise de causa raiz	root cause analysis
+analise de desempenho	performance analysis
+analise de risco	risk analysis
+analise estatica	static analysis
+anexo	attachment
+anexos	attachments
+anotacao	note
+anotacoes	notes
+antipadrao	antipattern|anti pattern
+aplicacao	application
+aplicacoes	applications
+aprovacao	approval
+arquitetura	architecture
+arquitetura de software	software architecture
+arquivo	file
+arquivo de configuracao	configuration file|config file
+arquivo de log	log file
+arquivos	files
+artefato	artifact
+assinatura	signature|subscription
+assinatura digital	digital signature
+assunto	subject|topic
+atendimento	customer service|support
+atraso	delay
+atualizacao	update
+atualizacao automatica	automatic update|auto update
+auditoria	audit
+aumento	increase
+autenticacao	authentication
+autenticacao de dois fatores	two factor authentication
+automacao	automation
+autorizacao	authorization|authorisation
+avaliacao	evaluation|assessment
+aviso	warning|notice
+banco de dados	database
+bancos de dados	databases
+barra de ferramentas	toolbar
+barra lateral	sidebar
+barramento	bus
+base de conhecimento	knowledge base
+base de dados	database|dataset
+biblioteca	library
+bibliotecas	libraries
+bloqueado	blocked
+bloqueio	lock|blocking
+botao	button
+busca	search
+busca textual	text search|full text search
+caixa de entrada	inbox
+camada	layer
+camada de persistencia	persistence layer
+caminho	path
+campo	field
+cancelamento	cancellation
+capacidade	capacity
+carregamento	loading
+caso de teste	test case
+caso de uso	use case
+causa	cause
+causa raiz	root cause
+certificado	certificate
+certificado digital	digital certificate
+chamado	ticket|support request
+chamados	tickets|support requests
+chave	key
+chave de api	api key
+chave estrangeira	foreign key
+chave primaria	primary key
+chave privada	private key
+chave publica	public key
+chaves	keys
+checagem	check
+cliente	client|customer
+clientes	clients|customers
+cobertura	coverage
+cobertura de testes	test coverage
+codificacao	encoding|coding
+codigo	code
+codigo fonte	source code
+codigo legivel	readable code|code readability
+cofre	vault
+coleta	collection
+coleta de dados	data collection
+coluna	column
+comando	command
+comandos	commands
+comentario	comment
+comentarios	comments
+compactacao	compression
+compartilhamento	sharing
+compatibilidade	compatibility
+compatibilidade retroativa	backward compatibility
+compilacao	compilation|build
+compilador	compiler
+complexidade	complexity
+complexidade ciclomatica	cyclomatic complexity
+componente	component
+comportamento	behavior|behaviour
+compromisso	commitment
+compromissos	commitments
+comunicacao	communication
+concorrencia	concurrency
+condicao	condition
+conectividade	connectivity
+conexao	connection
+conexao de banco de dados	database connection
+conexoes	connections
+confiabilidade	reliability
+configuracao	configuration|setup|settings
+configuracao inicial	initial setup|initial configuration
+configuracoes	configurations|settings
+conflito	conflict
+conformidade	compliance
+conjunto de dados	dataset|data set
+conjunto de testes	test suite
+consistencia	consistency
+console	console
+consulta	query|lookup
+consulta de banco de dados	database query
+consulta sql	sql query
+consultas	queries
+contexto	context
+contexto compartilhado	shared context
+contexto geral	shared context|global context
+continuacao	continuation
+contrato	contract
+contrato de api	api contract
+contratos	contracts
+controle de acesso	access control
+controle de versao	version control
+conversao	conversion
+copia	copy
+copia de seguranca	backup|backup copy
+correcao	fix|correction
+correcao de erro	bug fix|error fix
+correcoes	fixes|corrections
+credenciais	credentials
+credencial	credential
+criacao	creation
+criptografia	encryption|cryptography
+criptografia em repouso	encryption at rest
+criptografia em transito	encryption in transit
+criterio	criterion
+criterios	criteria
+criterios de aceitacao	acceptance criteria
+cronograma	schedule|timeline
+custo	cost
+custo de operacao	operating cost|operational cost
+dados	data
+dados pessoais	personal data
+dados sensiveis	sensitive data
+data limite	deadline|due date
+decisao	decision
+decisao de arquitetura	architecture decision
+decisoes	decisions
+defeito	defect|bug
+definicao	definition
+demanda	demand|request
+demonstracao	demonstration|demo
+dependencia	dependency
+dependencias	dependencies
+depuracao	debugging
+desativacao	deactivation|disabling
+descoberta	discovery
+descricao	description
+desempenho	performance
+desenvolvedor	developer
+desenvolvimento	development
+desligamento	shutdown
+deslocamento	offset
+detalhe	detail
+diagnostico	diagnosis|diagnostic
+diagnosticos	diagnostics
+diferenca	difference|diff
+diretorio	directory
+diretorio raiz	root directory
+disponibilidade	availability
+distribuicao	distribution
+documentacao	documentation
+documento	document
+documentos	documents
+dominio	domain
+duracao	duration
+edicao	edit|editing
+elemento	element
+encerramento	closure|shutdown
+endereco	address
+endereco ip	ip address
+entidade	entity
+entrada	input|entry
+entradas	inputs|entries
+entrega	delivery
+entrega continua	continuous delivery
+equipe	team
+equipes	teams
+erro	error|failure
+erro de conexao	connection error|connection failure
+erro de permissao	permission error|permission denied
+erro de validacao	validation error
+erros	errors
+escalabilidade	scalability
+escalonamento	scheduling|escalation
+escrita	write|writing
+espaco de trabalho	workspace
+especificacao	specification
+estado	state|status
+estilo	style
+estilo de codigo	code style|coding style
+estimativa	estimate
+estrutura	structure
+estrutura de dados	data structure
+etapa	step|stage
+etiqueta	label|tag
+evento	event
+eventos	events
+evidencia	evidence
+excecao	exception
+execucao	execution|run
+execucao automatica	automatic execution|automatic run
+exemplo	example
+exemplos	examples
+exibicao	display
+exigencia	requirement
+expiracao	expiration|expiry
+exportacao	export
+extensao	extension
+fabricante	manufacturer
+falha	failure|fault
+falha de conexao	connection failure|connection error
+falhas	failures|faults
+faturamento	billing
+ferramenta	tool
+ferramentas	tools
+ficheiro	file
+ficheiros	files
+fila	queue
+filas	queues
+filtragem	filtering
+filtro	filter
+fluxo	flow|workflow
+fluxo de trabalho	workflow
+fonte	source
+formato	format
+formulario	form
+fornecedor	supplier|vendor
+frequencia	frequency
+funcao	function
+funcionalidade	feature|functionality
+funcoes	functions
+funcoes pequenas	small functions|short functions
+geracao	generation
+gerenciador	manager
+gerenciamento	management
+grupo	group
+guia	guide
+guia de estilo	style guide
+guia de usuario	user guide
+historico	history
+historico de alteracoes	change history|changelog
+historico de versoes	version history
+hospedagem	hosting
+imagem	image
+impacto	impact
+implantacao	deployment|rollout
+implantacao automatica	automatic deployment|automated deployment
+implementacao	implementation
+importacao	import
+impressao	printing
+incidente	incident
+incidentes	incidents
+inclusao	inclusion
+indexacao	indexing
+indicador	indicator
+indice	index
+indisponibilidade	unavailability|downtime
+inicializacao	initialization|startup
+inscricao	subscription|registration
+insercao	insertion
+instalacao	installation|setup
+instalador	installer
+instrucao	instruction
+instrucoes	instructions
+integracao	integration
+integracao continua	continuous integration
+integridade	integrity
+integridade de dados	data integrity
+interface	interface
+interface de usuario	user interface
+invalido	invalid
+item	item
+latencia	latency
+legado	legacy
+legibilidade	readability
+legibilidade de codigo	code readability|readable code
+leitura	read|reading
+levantamento	survey|assessment
+licenca	license|licence
+limite	limit
+limite de requisicoes	rate limit
+linha do tempo	timeline
+lista	list
+log de auditoria	audit log
+manipulador	handler
+manutencao	maintenance
+mapa	map
+mapeamento	mapping
+marcador	marker|tag
+medicao	measurement
+melhoria	improvement|enhancement
+melhorias	improvements|enhancements
+memoria	memory
+memoria pessoal	personal memory
+mensagem	message
+mensagem de erro	error message
+mensagens	messages
+metodo	method
+metrica	metric
+metricas	metrics
+migracao	migration
+modelo	model|template
+modulo	module
+modulos	modules
+monitoramento	monitoring
+mudanca	change
+mudancas	changes
+navegacao	navigation
+navegador	browser
+negocio	business
+nome	name
+nomes claros	clear names|descriptive names
+nomes de variaveis	variable names
+notificacao	notification
+notificacoes	notifications
+objetivo	objective|goal
+obrigatorio	required|mandatory
+observabilidade	observability
+observacao	observation
+ocorrencia	occurrence
+onibus	bus
+operacao	operation
+operacoes	operations
+operador	operator
+orientacao	guidance
+origem	source|origin
+otimizacao	optimization|optimisation
+pacote	package
+padrao	standard|pattern
+padrao de arquitetura	architecture pattern|architectural pattern
+padrao de codigo	coding standard|code style
+padrao de projeto	design pattern
+padrao de qualidade	quality standard
+padroes	standards|patterns
+padroes de codigo	coding standards|code style
+pagina	page
+pagina inicial	home page
+paginacao	pagination
+paginas	pages
+painel	dashboard|panel
+papel	role
+parametro	parameter
+parametros	parameters
+passagem de contexto	handoff|handover
+passo	step
+perda	loss
+perda de dados	data loss
+perfil	profile
+pergunta	question
+permissao	permission
+permissoes	permissions
+persistencia	persistence
+pesquisa	search
+planejamento	planning
+plano	plan
+plano de acao	action plan
+plataforma	platform
+politica	policy
+politica de acesso	access policy
+politica de privacidade	privacy policy
+politica de retencao	retention policy
+ponto de extremidade	endpoint
+porta	port
+prazo	deadline|due date
+prazos	deadlines|due dates
+preferencia	preference
+preferencias	preferences
+prevencao	prevention
+prioridade	priority
+privacidade	privacy
+problema	issue|problem
+problemas	issues|problems
+procedimento	procedure
+processamento	processing
+processo	process
+processo de compilacao	build process
+processos	processes
+producao	production
+profundidade	depth
+programacao	programming|scheduling
+progresso	progress
+projeto	project
+projetos	projects
+projetos relacionados	related projects
+propriedade	property|ownership
+protocolo	protocol
+provedor	provider
+publicacao	publication|publishing
+qualidade	quality
+ramo	branch
+rastreabilidade	traceability
+rastreamento	tracking|tracing
+recuperacao	recovery
+recuperacao de desastre	disaster recovery
+recurso	resource|feature
+recursos	resources|features
+rede	network
+redirecionamento	redirect|redirection
+redundancia	redundancy
+refatoracao	refactoring
+referencia	reference
+referencias	references
+regiao	region
+registro	log|record
+registros	logs|records
+regra	rule
+regra de negocio	business rule
+regras	rules
+regras de negocio	business rules
+regras gerais	general rules|global rules
+regressao	regression
+relacao	relationship|relation
+relacionamento	relationship
+relatorio	report
+relatorio de auditoria	audit report
+relatorio de erro	error report|bug report
+relatorios	reports
+remocao	removal|deletion
+renovacao	renewal
+reordenacao	reordering
+replicacao	replication
+repositorio	repository
+repositorios	repositories
+reproducao	reproduction|playback
+requisicao	request
+requisicoes	requests
+requisito	requirement
+requisito minimo	minimum requirement
+requisitos	requirements
+requisitos minimos	minimum requirements
+resolucao	resolution
+responsabilidade	responsibility
+responsavel	owner|assignee
+resposta	response|answer
+restauracao	restore|restoration
+restricao	constraint|restriction
+resultado	result|outcome
+retencao	retention
+retencao de dados	data retention
+retorno	return
+retrabalho	rework
+reuniao	meeting
+reuso	reuse
+revisao	review|revision
+revisao de codigo	code review
+revisoes	reviews|revisions
+revogacao	revocation
+risco	risk
+riscos	risks
+rotacao	rotation
+rotacao de chave	key rotation
+rotacao de chaves	key rotation
+rotacao de credenciais	credential rotation
+roteamento	routing
+roteiro	script|roadmap
+rotina	routine
+saida	output|exit
+salvamento	save|saving
+saude	health
+segredo	secret
+segredos	secrets
+seguranca	security
+seguranca da informacao	information security
+selecao	selection
+senha	password
+senhas	passwords
+sequencia	sequence
+serializacao	serialization|serialisation
+servico	service
+servicos	services
+servidor	server
+servidores	servers
+sessao	session
+sessoes	sessions
+sincronizacao	synchronization|sync
+sistema	system
+sistema operacional	operating system
+solicitacao	request
+solicitacoes	requests
+solucao	solution
+solucao de problemas	troubleshooting
+substituicao	replacement
+sumario	summary
+supervisao	supervision|monitoring
+suporte	support
+tabela	table
+tabelas	tables
+tamanho	size
+tarefa	task
+tarefas	tasks
+taxa	rate|fee
+tela	screen
+telemetria	telemetry
+tempo de espera	timeout|wait time
+tempo de execucao	runtime|execution time
+tempo de inatividade	downtime
+tempo de resposta	response time
+tempo limite	timeout|time limit
+tentativa	attempt
+teste	test
+teste de aceitacao	acceptance test
+teste de integracao	integration test
+teste de regressao	regression test
+teste unitario	unit test
+testes	tests
+testes automatizados	automated tests
+testes de integracao	integration tests
+testes unitarios	unit tests
+texto	text
+titulo	title
+topico	topic
+topicos	topics
+traducao	translation
+transacao	transaction
+transacoes	transactions
+transferencia	transfer
+tratamento de erro	error handling
+tratamento de erros	error handling
+trecho	excerpt|snippet
+trecho de codigo	code snippet
+triagem	triage
+usuario	user
+usuarios	users
+utilizacao	usage
+utilizador	user
+utilizadores	users
+validacao	validation
+validacao de entrada	input validation
+validade	validity
+valor	value
+variaveis de ambiente	environment variables
+variavel	variable
+variavel de ambiente	environment variable
+vencimento	expiration|due date
+verificacao	verification|check
+verificacao de integridade	integrity check
+versao	version
+versoes	versions
+vinculo	link|relationship
+vinculos	links|relationships
+visibilidade	visibility
+visualizacao	view|visualization
+vulnerabilidade	vulnerability
+vulnerabilidades	vulnerabilities

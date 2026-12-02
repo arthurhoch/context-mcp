@@ -1,21 +1,21 @@
 # Private personal memory
 
 A profile on your VPS stores preferences, lessons, readability rules,
-architecture patterns and minimum requirements. Each computer gets its own
-revocable token linked to the same profile. The data lives in
+architecture patterns and minimum requirements. Your computers can share one
+revocable token linked to the profile, or use separate tokens linked to it.
+The data lives in
 `storage_dir/personal/personal.sqlite3`, in a database separate from MCP
 search, investigations, the `geral` project and Cursor rule files.
 
 ## Set up a profile
 
 On the VPS, update the binary, add `/personal-memory` to the proxy
-configuration and restart the service. Create a profile and issue a token
-for each computer. [Proxy configuration](proxy.md)
+configuration and restart the service. Create a profile and issue a token.
+[Proxy configuration](proxy.md)
 
 ```sh
 context-mcp --config /srv/context-mcp/catalog.toml personal create profile-example
-context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-notebook --profile profile-example
-context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-desktop --profile profile-example
+context-mcp --config /srv/context-mcp/catalog.toml token create profile-example-shared --profile profile-example
 ```
 
 Each profile starts with editable engineering defaults. They cover
@@ -27,11 +27,11 @@ Preferences and lessons appear as you save them.
 
 Existing tokens retain catalog access. To load personal memory, replace
 them with tokens issued with `--profile`. To reuse a device name, revoke
-the old token before issuing the new one. Revoking one computer's token
-preserves access for the others.
+the old token before issuing the new one. Issue separate tokens when you want
+to revoke one computer's access independently.
 
 Install the updated binary on each computer. Set `CONTEXT_MCP_URL` to the
-HTTPS URL ending in `/mcp` and `CONTEXT_MCP_TOKEN` to that computer's token in
+HTTPS URL ending in `/mcp` and `CONTEXT_MCP_TOKEN` to your issued token in
 the editor environment. Connect the editor to the MCP server to use project
 tools. [MCP client setup](proxy.md#clients)
 

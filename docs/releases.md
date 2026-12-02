@@ -30,19 +30,30 @@ The CI builds these binaries in release mode. Artifacts are available for
 
 Download the archive or bundle and `SHA256SUMS` from the
 [same release](https://github.com/arthurhoch/context-mcp/releases).
-For example, verify the Linux x64 archive from version 0.2.0.
+For example, verify the Linux x64 archive from version 0.3.0.
 
 ```sh
 asset=context-mcp-linux-x64.tar.gz
 grep "  ${asset}$" SHA256SUMS | sha256sum --check -
 gh attestation verify "$asset" --repo arthurhoch/context-mcp \
-  --source-ref refs/tags/v0.2.0 \
+  --source-ref refs/tags/v0.3.0 \
   --signer-workflow arthurhoch/context-mcp/.github/workflows/release.yaml
 ```
 
 On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`.
 On Windows, use PowerShell `Get-FileHash -Algorithm SHA256 <file>` and compare
 the hash to the corresponding line in `SHA256SUMS`.
+
+## Upgrade to 0.3.0
+
+Back up the project database with your current binary before replacing it.
+The new server migrates SQLite schema versions 1–3 to version 4 on startup.
+Keep the pre-upgrade backup if you need to return to an earlier binary.
+
+Update the server and any installed client hook binaries. Use the existing
+catalog and tokens. To enable the browser wiki, start the server with `--wiki`
+and forward `/wiki/` and its subpaths through the reverse proxy.
+[VPS setup](proxy.md) · [Backup and restore](operacao.md#backup-and-restore)
 
 ## Upgrade to 0.2.0
 

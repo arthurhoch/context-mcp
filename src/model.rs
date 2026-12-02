@@ -1,5 +1,11 @@
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+
+use crate::{
+    projects::{ConfigureProjectSearch, ProjectCreated, ProjectSearchScope},
+    rules::{SaveRule, StoredRule},
+    tickets::{SaveTicket, Ticket, TicketStatus},
+};
 
 #[derive(Default, Deserialize, JsonSchema)]
 pub struct Pagination {
@@ -27,6 +33,47 @@ pub struct SearchRequest {
     pub page: Pagination,
 }
 
+#[derive(JsonSchema)]
+#[schemars(untagged, extend("type" = "object"))]
+pub enum SearchContextRequest {
+    Action(SearchAction),
+    Context(SearchRequest),
+}
+
+impl<'de> Deserialize<'de> for SearchContextRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("action").is_some() {
+            serde_json::from_value(value)
+                .map(Self::Action)
+                .map_err(D::Error::custom)
+        } else {
+            serde_json::from_value(value)
+                .map(Self::Context)
+                .map_err(D::Error::custom)
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SearchAction {
+    ListRules {
+        /// Omit to list global and public rules. Specify a project to include its own rules.
+        project_id: Option<String>,
+        rule_id: Option<String>,
+        #[serde(flatten)]
+        page: Pagination,
+    },
+    ListTickets {
+        project_id: String,
+        ticket_id: Option<String>,
+        status: Option<TicketStatus>,
+        #[serde(flatten)]
+        page: Pagination,
+    },
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchScope {
@@ -47,6 +94,28 @@ pub struct OpenRequest {
     pub include_timeline: Option<bool>,
     #[serde(flatten)]
     pub page: Pagination,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(extend("type" = "object"))]
+pub enum RecordContextRequest {
+    Action(RecordAction),
+    Entry(Box<RecordRequest>),
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RecordAction {
+    CreateProject {
+        /// Stable ID for the new project.
+        project_id: String,
+        /// Short description of the project and what its wiki covers.
+        description: String,
+    },
+    ConfigureProjectSearch(ConfigureProjectSearch),
+    SaveRule(SaveRule),
+    SaveTicket(SaveTicket),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -205,6 +274,17 @@ pub struct RecordOutput {
     pub recorded_at: String,
     pub replayed: bool,
     pub evidence: Vec<EvidenceLink>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(extend("type" = "object"))]
+pub enum RecordContextOutput {
+    Project(ProjectCreated),
+    ProjectSearch(ProjectSearchScope),
+    Entry(RecordOutput),
+    Rule(StoredRule),
+    Ticket(Ticket),
 }
 
 #[derive(Serialize, JsonSchema)]
