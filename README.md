@@ -3,7 +3,7 @@
 <!-- mcp-name: io.github.arthurhoch/context-mcp -->
 
 [![Latest release](https://badgen.net/github/release/arthurhoch/context-mcp/stable)](https://github.com/arthurhoch/context-mcp/releases/latest)
-[![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main&event=push)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
+[![CI](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/arthurhoch/context-mcp/actions/workflows/ci.yaml?query=branch%3Amain)
 [![License](https://img.shields.io/github/license/arthurhoch/context-mcp)](LICENSE)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-context--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.arthurhoch%2Fcontext-mcp)
 

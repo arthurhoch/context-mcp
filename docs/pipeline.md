@@ -13,6 +13,9 @@ The adapted workflow files come with their license notice.
   requests, and Dependabot updates. Third-party actions are pinned to commit
   SHAs. The `chrono` maintenance advisory exception is in
   [audit.toml](../.cargo/audit.toml).
+- **Dependency merges.** The GitHub ruleset for `main` requires `CI passed`
+  and `review` on a branch that is up to date. The auto-merge workflow merges
+  Dependabot Cargo updates after both checks pass and starts CI on `main`.
 - **Release.** The `vX.Y.Z` tag must match the version in `Cargo.toml`. The
   workflow validates the packages, generates checksums, and attests the
   artifacts before publishing them on GitHub. MCPB bundles run the binary
