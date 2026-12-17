@@ -1,0 +1,45 @@
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI, Dependency review]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: dependabot-merge-${{ github.event.workflow_run.head_sha }}
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Merge the verified Cargo update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr_number=$(gh api --method GET "repos/$GH_REPO/pulls" \
+            -f base=main -f head="${GH_REPO%%/*}:$HEAD_BRANCH" |
+            jq -r --arg sha "$HEAD_SHA" '.[] | select(.user.login == "dependabot[bot]" and .head.sha == $sha and (.draft | not)) | .number')
+          if [[ -z "$pr_number" ]] || ! gh pr checks "$pr_number" --required; then
+            exit 0
+          fi
+
+          merged=$(gh api --method PUT "repos/$GH_REPO/pulls/$pr_number/merge" \
+            -f sha="$HEAD_SHA" -f merge_method=merge --jq '.merged')
+          test "$merged" = true
+
+          # A merge made with GITHUB_TOKEN does not trigger the push workflow.
+          gh workflow run ci.yaml --ref main
