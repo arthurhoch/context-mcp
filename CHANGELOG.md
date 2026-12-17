@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Update the SQLite bindings, MCP SDK, Tokio, and other Rust dependencies.
+  The `serde_json` update includes fixes for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+- Check direct and transitive Rust dependencies daily. Merge Dependabot Cargo
+  updates after CI and dependency review pass against the current `main`.
+- Add an optional Buy Me a Coffee link to support development.
+
 ## 0.3.0
 
 - Create projects and manage wiki pages, business rules, tickets, and search
