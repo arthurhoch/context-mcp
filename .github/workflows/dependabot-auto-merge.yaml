@@ -33,7 +33,15 @@ jobs:
           pr_number=$(gh api --method GET "repos/$GH_REPO/pulls" \
             -f base=main -f head="${GH_REPO%%/*}:$HEAD_BRANCH" |
             jq -r --arg sha "$HEAD_SHA" '.[] | select(.user.login == "dependabot[bot]" and .head.sha == $sha and (.draft | not)) | .number')
-          if [[ -z "$pr_number" ]] || ! gh pr checks "$pr_number" --required; then
+          if [[ -z "$pr_number" ]]; then
+            exit 0
+          fi
+
+          checks_passed=$(gh pr checks "$pr_number" --required --json name,state --jq '
+            all(.[]; .state == "SUCCESS") and
+            ([.[].name] | (index("CI passed") != null and index("review") != null))
+          ')
+          if [[ "$checks_passed" != true ]]; then
             exit 0
           fi
 
